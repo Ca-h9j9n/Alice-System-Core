@@ -1,0 +1,19 @@
+Tests: build
+Depends: build-essential, clang:native, libsdl2-dev, pkgconf
+Restrictions: allow-stderr, superficial
+
+Tests: deprecated-use
+Depends: build-essential, clang:native, libsdl2-dev, libsdl2-ttf-dev, pkgconf
+Restrictions: allow-stderr, superficial
+
+Tests: cmake
+Depends: build-essential, cmake, libsdl2-dev
+Restrictions: allow-stderr, superficial
+
+Tests: flaky
+Depends: libsdl2-tests
+Restrictions: allow-stderr, flaky, superficial
+
+Tests: installed-tests
+Depends: gnome-desktop-testing, libsdl2-tests
+Restrictions: allow-stderr

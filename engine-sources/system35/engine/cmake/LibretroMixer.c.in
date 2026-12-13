@@ -1,0 +1,45 @@
+#include <SDL.h>
+#include <stdbool.h>
+
+/* RetroArch can pull audio on its worker thread. Use SDL_mixer's audio lock
+ * without opening a device or starting SDL's own audio thread. */
+static SDL_mutex *mixer_mutex;
+
+bool xs35_mixer_init(void)
+{
+    mixer_mutex = SDL_CreateMutex();
+    return mixer_mutex != NULL;
+}
+
+void xs35_mixer_deinit(void)
+{
+    SDL_DestroyMutex(mixer_mutex);
+    mixer_mutex = NULL;
+}
+static SDL_AudioDeviceID open_mixer_format(const SDL_AudioSpec *desired,
+                                         SDL_AudioSpec *obtained)
+{
+    *obtained = (SDL_AudioSpec){
+        .freq = desired->freq,
+        .format = desired->format,
+        .channels = desired->channels,
+        .silence = desired->format == AUDIO_U8 ? 0x80 : 0,
+        .samples = desired->samples,
+        .size = desired->samples * desired->channels * (SDL_AUDIO_BITSIZE(desired->format) / 8),
+    };
+    return 1;
+}
+
+#define SDL_WasInit(flags) (flags)
+#define SDL_OpenAudioDevice(device, capture, desired, obtained, changes) \
+    open_mixer_format(desired, obtained)
+#define SDL_PauseAudioDevice(device, pause) ((void)(device), (void)(pause))
+#define SDL_CloseAudioDevice(device) ((void)(device))
+#define SDL_LockAudioDevice(device) ((void)(device), SDL_LockMutex(mixer_mutex))
+#define SDL_UnlockAudioDevice(device) ((void)(device), SDL_UnlockMutex(mixer_mutex))
+#include "@deps@/SDL2_mixer/src/mixer.c"
+
+void xs35_mix_audio(Uint8 *stream, int length)
+{
+    mix_channels(NULL, stream, length);
+}

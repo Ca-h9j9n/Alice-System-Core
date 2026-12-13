@@ -1,0 +1,3 @@
+display_name = "System 3.5 Libretro"
+corename = "System 3.5 Libretro"
+supported_extensions = "ald|s35"

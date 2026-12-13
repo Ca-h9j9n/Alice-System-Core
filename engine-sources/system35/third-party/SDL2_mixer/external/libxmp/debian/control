@@ -1,0 +1,35 @@
+Source: libxmp
+Section: libs
+Priority: optional
+Maintainer: Stephen Kitt <skitt@debian.org>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), python3-docutils, rst2pdf
+Homepage: http://xmp.sourceforge.net/
+Vcs-Git: https://salsa.debian.org/mod-player-team/libxmp.git
+Vcs-Browser: https://salsa.debian.org/mod-player-team/libxmp
+Rules-Requires-Root: no
+
+Package: libxmp4
+Architecture: any
+Multi-Arch: same
+Pre-Depends: ${misc:Pre-Depends}
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: module file rendering library
+ libxmp is a library designed to interpret module files and produce
+ PCM audio. It supports over 90 formats including Protracker (MOD),
+ Scream Tracker 3 (S3M), Fast Tracker II (XM) and Impulse Tracker
+ (IT).
+
+Package: libxmp-dev
+Section: libdevel
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, libxmp4 (= ${binary:Version})
+Description: module file rendering library -- development files
+ libxmp is a library designed to interpret module files and produce
+ PCM audio. It supports over 90 formats including Protracker (MOD),
+ Scream Tracker 3 (S3M), Fast Tracker II (XM) and Impulse Tracker
+ (IT).
+ .
+ This package contains the development files required to build with
+ libxmp.

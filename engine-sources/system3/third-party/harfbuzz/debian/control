@@ -1,0 +1,146 @@
+Source: harfbuzz
+Section: libs
+Priority: optional
+Maintainer: أحمد المحمودي (Ahmed El-Mahmoudy) <aelmahmoudy@users.sourceforge.net>
+Uploaders: Emilio Pozuelo Monfort <pochu@debian.org>
+Standards-Version: 4.7.0
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-gir,
+ gir1.2-freetype2-2.0-dev,
+ gir1.2-gobject-2.0-dev,
+ meson (>= 0.55),
+ libglib2.0-dev,
+ libcairo2-dev,
+ libchafa-dev,
+ libfreetype-dev,
+ libicu-dev,
+ libgraphite2-dev,
+ libgirepository1.0-dev,
+ gtk-doc-tools,
+Rules-Requires-Root: no
+Homepage: https://harfbuzz.github.io/
+Vcs-Git: https://salsa.debian.org/freedesktop-team/harfbuzz.git
+Vcs-Browser: https://salsa.debian.org/freedesktop-team/harfbuzz
+
+Package: libharfbuzz0b
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Conflicts: libharfbuzz0, libharfbuzz0a
+Replaces: libharfbuzz0, libharfbuzz0a
+Description: OpenType text shaping engine (shared library)
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the shared libraries.
+
+Package: libharfbuzz-gobject0
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: OpenType text shaping engine ICU backend (GObject library)
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the GObject library, providing wrapper GObject type
+ bindings for all HarfBuzz objects and enums.
+
+Package: gir1.2-harfbuzz-0.0
+Section: introspection
+Architecture: any
+Multi-Arch: same
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${gir:Depends}
+Description: OpenType text shaping engine (GObject introspection data)
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains introspection data for the GObject bindings library.
+
+Package: libharfbuzz-icu0
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Pre-Depends: ${misc:Pre-Depends}
+Description: OpenType text shaping engine ICU backend
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the ICU backend.
+
+Package: libharfbuzz-dev
+Architecture: any
+Multi-Arch: same
+Section: libdevel
+Depends:
+ ${gir:Depends},
+ ${misc:Depends},
+ libharfbuzz0b (= ${binary:Version}),
+ libharfbuzz-icu0 (= ${binary:Version}),
+ libharfbuzz-gobject0 (= ${binary:Version}),
+ libharfbuzz-subset0 (= ${binary:Version}),
+ libharfbuzz-cairo0 (= ${binary:Version}),
+ gir1.2-harfbuzz-0.0 (= ${binary:Version}),
+ libglib2.0-dev,
+ libgraphite2-dev,
+ libicu-dev,
+ libfreetype-dev,
+Provides: ${gir:Provides},
+Description: Development files for OpenType text shaping engine
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the header files and static libraries for the
+ HarfBuzz library.
+
+Package: libharfbuzz-bin
+Architecture: any
+Section: utils
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: OpenType text shaping engine (utility)
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains a command line interface for the HarfBuzz library.
+
+Package: libharfbuzz-subset0
+Multi-Arch: same
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: OpenType text shaping engine (subset library)
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the library for subsetting fonts. Subsetting reduces
+ codepoint coverage of font files and removes unnecessary data.
+
+Package: libharfbuzz-cairo0
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Pre-Depends: ${misc:Pre-Depends}
+Description: OpenType text shaping engine Cairo backend
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the Cairo backend.
+
+Package: libharfbuzz-doc
+Section: doc
+Architecture: all
+Depends: ${misc:Depends}
+Multi-Arch: foreign
+Description: Documentation files for the HarfBuzz library
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).
+ .
+ This package contains the HTML documentation for the HarfBuzz library.
+
+Package: libharfbuzz0-udeb
+Package-Type: udeb
+Architecture: any
+Section: debian-installer
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: OpenType text shaping engine
+ HarfBuzz is an implementation of the OpenType Layout engine (aka layout
+ engine) and the script-specific logic (aka shaping engine).

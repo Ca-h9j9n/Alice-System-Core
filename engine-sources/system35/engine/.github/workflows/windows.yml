@@ -1,0 +1,68 @@
+name: Windows Build
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: "xsystem35-64bit"
+            sdl-version: 2
+            sdl-deps: "SDL2:p SDL2_mixer:p"
+          - package: "xsystem35-sdl3-64bit"
+            sdl-version: 3
+            sdl-deps: "sdl3:p sdl3-mixer:p"
+    defaults:
+      run:
+        shell: msys2 {0}
+    name: MSYS2 SDL${{ matrix.sdl-version }}
+    steps:
+
+    - name: Set up MSYS2
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: ucrt64
+        pacboy: >-
+          ${{ matrix.sdl-deps }}
+          freetype:p
+          libwebp:p
+          cjson:p
+          portmidi:p
+
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Copy licenses
+      run: |
+        ls /ucrt64/share/licenses
+        mkdir dist
+        cp -r /ucrt64/share/licenses dist/
+        cp licenses/* dist/licenses/
+
+    - name: Install dev dependencies
+      run: pacboy --noconfirm -S --needed gcc:p cmake:p ninja:p asciidoctor:p
+
+    - name: Build
+      run: |
+        mkdir -p out/release
+        cd out/release
+        cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=YES \
+          -DXSYSTEM35_SDL_VERSION=${{ matrix.sdl-version }} ../../
+        ninja
+
+    - name: Test
+      run: ctest --output-on-failure
+      working-directory: out/release
+
+    - name: Package
+      run: |
+        cp out/release/src/xsystem35.exe out/release/doc/*.html *.md COPYING xsys35rc.sample dist/
+
+    - name: Upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.package }}
+        path: dist
+        compression-level: 9  # because we use it for releases

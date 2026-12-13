@@ -1,0 +1,7 @@
+display_name = "System 4 Libretro"
+corename = "System 4 Libretro"
+systemname = "System 4"
+supported_extensions = "sy4|ain|ini"
+license = "GPLv2"
+needs_fullpath = "true"
+savestate = "false"

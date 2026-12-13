@@ -1,0 +1,287 @@
+libxmp (4.6.2-2) unstable; urgency=medium
+
+  * Apply upstream fix for CVE-2025-47256.
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 07 May 2025 08:44:26 +0200
+
+libxmp (4.6.2-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Standards-Version 4.7.2, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 02 Mar 2025 21:06:42 +0100
+
+libxmp (4.6.1-2) unstable; urgency=medium
+
+  * Add missing build dependency on rst2pdf. Thanks to Gui-Yue for
+    noticing the problem! Closes: #1092197.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 06 Jan 2025 06:47:30 +0100
+
+libxmp (4.6.1-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Relicense the Debian packaging to match upstream.
+  * Include the documentation in the build, and remove the Google fonts
+    import to avoid network access.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 05 Jan 2025 17:11:39 +0100
+
+libxmp (4.6.0-3) unstable; urgency=medium
+
+  * Stop recommending unmo3, it’s no longer available in Debian.
+    Closes: #1079112.
+  * Standards-Version 4.7.0, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 21 Aug 2024 13:24:30 +0200
+
+libxmp (4.6.0-2) unstable; urgency=medium
+
+  * Take multiarch into account in cmake configuration files.
+    Closes: #1041151.
+
+ -- Stephen Kitt <skitt@debian.org>  Sat, 15 Jul 2023 10:36:20 +0200
+
+libxmp (4.6.0-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Standards-Version 4.6.2, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 25 Jun 2023 14:47:56 +0200
+
+libxmp (4.5.0-2) unstable; urgency=medium
+
+  * Apply upstream patch to build with LTO. Closes: #1015531.
+  * Standards-Version 4.6.1, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 24 Aug 2022 13:38:32 +0200
+
+libxmp (4.5.0-1) unstable; urgency=medium
+
+  * Standards-Version 4.6.0, no change required.
+  * Upload to unstable.
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 01 Sep 2021 21:00:35 +0200
+
+libxmp (4.5.0-1~exp1) experimental; urgency=medium
+
+  * New upstream release.
+  * Bump debian/watch to version 4 and drop the version mangling which
+    hasn’t been necessary for a long time.
+  * Standards-Version 4.5.1, no further change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Thu, 17 Jun 2021 09:37:41 +0200
+
+libxmp (4.4.1-3) unstable; urgency=low
+
+  [ Debian Janitor ]
+  * Bump debhelper from old 11 to 12.
+  * Set debhelper-compat version in Build-Depends.
+
+  [ Stephen Kitt ]
+  * Rewrite libxmp4.symbols using version symbols.
+  * Set “Rules-Requires-Root: no”.
+  * Switch to debhelper compatibility level 13.
+  * Standards-Version 4.5.0, no further change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Fri, 24 Jul 2020 10:24:44 +0200
+
+libxmp (4.4.1-2) unstable; urgency=medium
+
+  * Migrate to Salsa.
+  * Switch to debhelper compatibility level 11.
+  * Update debian/copyright.
+  * Fix the spelling of “sucessful”, as flagged by Lintian.
+  * Standards-Version 4.1.4, no further change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Fri, 11 May 2018 13:17:29 +0200
+
+libxmp (4.4.1-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 16 Oct 2016 23:59:59 +0200
+
+libxmp (4.4.0-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 24 Jul 2016 11:23:16 +0200
+
+libxmp (4.3.13-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Standards-Version 3.9.8, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Tue, 19 Apr 2016 20:43:41 +0200
+
+libxmp (4.3.12-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Fri, 18 Mar 2016 13:12:24 +0100
+
+libxmp (4.3.11-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Switch to https: VCS URIs (see #810378).
+  * Enable full hardening.
+  * Standards-Version 3.9.7, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 17 Feb 2016 12:34:02 +0100
+
+libxmp (4.3.10-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Sat, 02 Jan 2016 20:33:08 +0100
+
+libxmp (4.3.9-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Thu, 25 Jun 2015 23:41:52 +0200
+
+libxmp (4.3.8-2) unstable; urgency=medium
+
+  * Distinguish the BSD-3-clause variants in debian/copyright.
+  * Upload to unstable.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 10 May 2015 21:54:58 +0200
+
+libxmp (4.3.8-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 06 Apr 2015 16:45:04 +0200
+
+libxmp (4.3.7-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Thu, 02 Apr 2015 23:10:41 +0200
+
+libxmp (4.3.6-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Tue, 24 Mar 2015 23:44:04 +0100
+
+libxmp (4.3.5-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 09 Feb 2015 21:33:03 +0100
+
+libxmp (4.3.4-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Fri, 16 Jan 2015 00:29:27 +0100
+
+libxmp (4.3.3-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 05 Jan 2015 20:40:15 +0100
+
+libxmp (4.3.2-1) experimental; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 01 Dec 2014 23:48:16 +0100
+
+libxmp (4.3.1-1) experimental; urgency=medium
+
+  * New upstream release, uploaded to experimental for the Jessie freeze.
+  * Standards-Version 3.9.6, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Sat, 15 Nov 2014 12:45:28 +0100
+
+libxmp (4.3.0-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Clean up debian/copyright.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 28 Sep 2014 23:35:57 +0200
+
+libxmp (4.2.8-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 04 Aug 2014 23:37:58 +0200
+
+libxmp (4.2.7-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Tue, 15 Apr 2014 00:10:23 +0200
+
+libxmp (4.2.5-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Sat, 08 Mar 2014 23:14:53 +0100
+
+libxmp (4.2.4-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Stephen Kitt <skitt@debian.org>  Thu, 27 Feb 2014 00:33:13 +0100
+
+libxmp (4.2.3-1) unstable; urgency=medium
+
+  * New upstream release.
+  * A number of files have been relicensed under the MIT license, update
+    debian/copyright accordingly.
+  * Drop README.source which is no longer relevant.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 20 Jan 2014 07:04:46 +0100
+
+libxmp (4.2.2-1) unstable; urgency=medium
+
+  * New upstream release, with LGPL-licensed LZX decompressor:
+    - update debian/copyright;
+    - drop remove-unlzx.patch, no longer relevant;
+    - drop fix-big-endian-test-validation.patch, merged upstream.
+  * Stop installing ay-3-8912.txt, no longer provided.
+
+ -- Stephen Kitt <skitt@debian.org>  Sat, 18 Jan 2014 11:23:46 +0100
+
+libxmp (4.2.1+dfsg-2) unstable; urgency=medium
+
+  * The "Happy New Year" bug fix: apply patch from upstream to fix test
+    validation on big-endian architectures (closes: #733766).
+
+ -- Stephen Kitt <skitt@debian.org>  Wed, 01 Jan 2014 10:38:16 +0100
+
+libxmp (4.2.1+dfsg-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Refresh remove-unlzx.patch.
+  * Add VCS URIs.
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 30 Dec 2013 23:44:59 +0100
+
+libxmp (4.2.0+dfsg-3) unstable; urgency=low
+
+  * Drop the lha suggestion, lha decompression is built in.
+  * Forcibly update config.guess and config.sub at build time (this
+    allows building on aarch64).
+
+ -- Stephen Kitt <skitt@debian.org>  Mon, 02 Dec 2013 20:36:43 +0100
+
+libxmp (4.2.0+dfsg-2) unstable; urgency=low
+
+  * Install the provided documentation.
+  * Recommend unmo3 and suggest lha here, since it's the library which
+    uses them.
+  * Standards-Version 3.9.5, no change required.
+
+ -- Stephen Kitt <skitt@debian.org>  Sun, 01 Dec 2013 19:13:48 +0100
+
+libxmp (4.2.0+dfsg-1) unstable; urgency=low
+
+  * Initial release (closes: #717879).
+
+ -- Stephen Kitt <skitt@debian.org>  Thu, 14 Nov 2013 00:39:14 +0100

@@ -1,0 +1,3 @@
+cmake-multiarch-paths.patch
+drop-googleapis.patch
+cve-2025-47256.patch

@@ -1,0 +1,12 @@
+Makefile
+config.log
+config.status
+depend
+docs/libxmp.3
+docs/libxmp.html
+docs/libxmp.pdf
+libxmp.pc
+libxmp-config-version.cmake.autotools
+test/libxmp-test
+test/md5.o
+test/test.o

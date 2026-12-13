@@ -1,0 +1,6 @@
+usr/include/SDL2/SDL_ttf.h
+usr/lib/*/cmake/SDL2_ttf
+usr/lib/*/installed-tests/SDL2_ttf
+usr/lib/*/libSDL2_ttf.a
+usr/lib/*/libSDL2_ttf.so
+usr/lib/*/pkgconfig/SDL2_ttf.pc

@@ -1,0 +1,13 @@
+--- a/src/libretro/libretro_input.cpp
++++ b/src/libretro/libretro_input.cpp
+@@ -41,8 +41,8 @@
+     if (pressed(RETRO_DEVICE_ID_JOYPAD_DOWN))  key |= 0x02;
+     if (pressed(RETRO_DEVICE_ID_JOYPAD_LEFT))  key |= 0x04;
+     if (pressed(RETRO_DEVICE_ID_JOYPAD_RIGHT)) key |= 0x08;
+-    if (pressed(RETRO_DEVICE_ID_JOYPAD_B))     key |= 0x10;
+-    if (pressed(RETRO_DEVICE_ID_JOYPAD_A))     key |= 0x20;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_B))     key |= 0x20;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_A))     key |= 0x10;
+     if (pressed(RETRO_DEVICE_ID_JOYPAD_Y))     key |= 0x40;
+     if (pressed(RETRO_DEVICE_ID_JOYPAD_X))     key |= 0x80;
+ 

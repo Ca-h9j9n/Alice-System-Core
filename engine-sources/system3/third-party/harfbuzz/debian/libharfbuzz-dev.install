@@ -1,0 +1,5 @@
+usr/include/harfbuzz/
+usr/lib/*/*.so
+usr/lib/*/pkgconfig/*.pc
+usr/share/gir-*/*.gir
+usr/lib/*/cmake/*/*.cmake

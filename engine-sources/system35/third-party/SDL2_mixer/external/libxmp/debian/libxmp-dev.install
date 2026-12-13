@@ -1,0 +1,5 @@
+docs/libxmp.3 usr/share/man/man3
+usr/include/xmp.h
+usr/lib/*/cmake
+usr/lib/*/libxmp.so
+usr/lib/*/pkgconfig/libxmp.pc

@@ -1,0 +1,8 @@
+libxmp.so.4 libxmp4 #MINVER#
+* Build-Depends-Package: libxmp-dev
+ (symver)XMP_4.0 4.0.0
+ (symver)XMP_4.1 4.1.0
+ (symver)XMP_4.2 4.2.0
+ (symver)XMP_4.3 4.3.0
+ (symver)XMP_4.4 4.4.0
+ (symver)XMP_4.5 4.5.0

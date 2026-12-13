@@ -1,0 +1,2 @@
+test/shaping/*.pyc
+test/subset/__pycache__/*.pyc
