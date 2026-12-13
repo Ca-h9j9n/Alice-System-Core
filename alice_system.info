@@ -1,0 +1,8 @@
+display_name = "Alice_System"
+corename = "Alice_System"
+systemname = "System 3 / 3.5 / 4"
+supported_extensions = "sy3|SY3|s35|S35|sy4|SY4"
+license = "GPLv2"
+needs_fullpath = "true"
+supports_no_game = "false"
+savestate = "false"
