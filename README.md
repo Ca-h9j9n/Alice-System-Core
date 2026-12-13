@@ -1,6 +1,6 @@
 # Alice System Core
 
-[配布・Downloads (v1.0)](https://github.com/Ca-h9j9n/Alice-System-Core/releases/tag/v1.0) · エンジンのソース / Engine source: [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
+[配布・Downloads (v1.0)](https://github.com/Ca-h9j9n/Alice-System-Core/releases/tag/v1.0) · [対応ソース / Complete corresponding source](https://github.com/Ca-h9j9n/Alice-System-Core/releases/download/v1.0/alice-system-1.0-source.tar.gz) · エンジンのソース / Engine source: [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
 
 [日本語](#日本語) · [English](#english)
 
