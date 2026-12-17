@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <string.h>
 #include <assert.h>
 #include <float.h>
 #include <stdlib.h>

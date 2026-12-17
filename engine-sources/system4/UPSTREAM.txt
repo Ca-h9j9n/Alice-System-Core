@@ -1,2 +1,2 @@
-xsystem4 https://github.com/nunuhara/xsystem4 89d4269abf08fc0aa30ea5cdf1e585fe76596c1a
+xsystem4 https://github.com/nunuhara/xsystem4 f872db675204d0ac96224e5ebad7bcdd0763ae17
 libsys4 https://github.com/nunuhara/libsys4 e2bf438d0156a2ca70fc6018fddf7c870794a2ca

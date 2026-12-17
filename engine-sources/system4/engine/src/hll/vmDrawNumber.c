@@ -14,6 +14,8 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 
 #include "system4.h"

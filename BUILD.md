@@ -32,3 +32,7 @@ To replace a statically linked libsndfile, see `engine-sources/system4/BUILD.md`
 ```sh
 ./build.sh <target> /path/to/system3-core /path/to/system35-core /path/to/system4-core
 ```
+
+The release source archive includes `payloads/` for `build-packaged-core.sh`.
+When building from a Git checkout, extract that directory from the matching
+source archive or pass the three engine binaries to `build.sh` directly.

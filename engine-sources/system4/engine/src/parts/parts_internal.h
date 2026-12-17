@@ -158,12 +158,16 @@ enum parts_numeral_font_type {
 	PARTS_NUMERAL_FONT_COMBINED = 1,
 	// each digit has a separate CG (CG numbers stored in `width` member)
 	PARTS_NUMERAL_FONT_SEPARATE2 = 2,
+	// digits rendered with a font (`ts` and `full_width` members)
+	PARTS_NUMERAL_FONT_TEXT = 3,
 };
 
 struct parts_numeral_font {
 	enum parts_numeral_font_type type;
 	int cg_no;
 	int width[12];
+	struct text_style ts;
+	bool full_width;
 	Texture cg[12];
 };
 
@@ -175,6 +179,7 @@ struct parts_numeral {
 	int show_comma;
 	int length;
 	int font_no;
+	bool full_width;
 };
 
 struct parts_gauge {
@@ -199,7 +204,8 @@ enum parts_cp_op_type {
 	PARTS_CP_COPY_TEXT,
 	PARTS_CP_GRAY_FILTER,
 	PARTS_CP_FILL_WITH_ALPHA,
-#define PARTS_NR_CP_TYPES (PARTS_CP_FILL_WITH_ALPHA+1)
+	PARTS_CP_DRAW_LINE,
+#define PARTS_NR_CP_TYPES (PARTS_CP_DRAW_LINE+1)
 };
 
 struct parts_cp_create {
@@ -213,6 +219,11 @@ struct parts_cp_cg {
 
 struct parts_cp_fill {
 	int x, y, w, h;
+	int r, g, b, a;
+};
+
+struct parts_cp_line {
+	int x1, y1, x2, y2;
 	int r, g, b, a;
 };
 
@@ -242,6 +253,7 @@ struct parts_cp_op {
 		struct parts_cp_create create;
 		struct parts_cp_cg cg;
 		struct parts_cp_fill fill;
+		struct parts_cp_line line;
 		struct parts_cp_cut_cg cut_cg;
 		struct parts_cp_text text;
 		struct parts_cp_filter filter;
@@ -251,6 +263,8 @@ struct parts_cp_op {
 struct parts_construction_process {
 	struct parts_common common;
 	TAILQ_HEAD(, parts_cp_op) ops;
+	// The last op applied to the texture. Build resumes after it.
+	struct parts_cp_op *last_built;
 };
 
 enum parts_flash_blend_mode {
@@ -336,6 +350,8 @@ struct parts_flat {
 	struct flat_layer_state *root_state;
 	size_t nr_libraries;
 	Texture *textures;  // indexed by library index (only CG libs have valid textures)
+	// Replacement resource names, indexed by the original CG library index.
+	struct string **cg_replacement_names;
 	// Indexed by library index. Only entries for STOP_MOTION libraries have lib_indices populated.
 	struct flat_stop_motion_frames *stop_motion_frames;
 };
@@ -541,6 +557,7 @@ struct parts {
 struct parts_controller_stack {
 	int nr_controllers;
 	int active;  // stack index or PARTS_CONTROLLER_SYSTEM_OVERLAY
+	bool hidden[PARTS_CONTROLLER_SYSTEM_OVERLAY + 1];
 };
 
 // A set of parts with its own parts numbers and controllers.
@@ -580,6 +597,7 @@ struct parts_flash *parts_get_flash(struct parts *parts, int state);
 struct parts_flat *parts_get_flat(struct parts *parts, int state);
 struct parts_movie *parts_get_movie(struct parts *parts, int state);
 struct parts_3dlayer *parts_get_3dlayer(struct parts *parts, int state);
+Rectangle parts_get_hitbox(struct parts *parts, enum parts_state state);
 void parts_set_pos(struct parts *parts, Point pos);
 void parts_set_global_pos(Point pos);
 void parts_set_dims(struct parts *parts, struct parts_common *common, int w, int h);
@@ -755,6 +773,7 @@ bool parts_flash_seek(struct parts_flash *f, int frame);
 // flat.c
 void parts_flat_free(struct parts_flat *f);
 bool parts_flat_load(struct parts *parts, struct parts_flat *f, struct string *filename);
+bool parts_flat_change_cg(struct parts_flat *f, struct string *old_name, struct string *new_name);
 bool parts_flat_update(struct parts_flat *f, int passed_time);
 int parts_flat_find_library(struct flat *fl, const char *name);
 int parts_flat_stop_motion_get_cg_lib(struct parts_flat *f, int sm_lib_idx, int local);
@@ -804,6 +823,10 @@ void parts_flat_build_layer_matrix(const struct flat_key_data_graphic *key,
 		mat4 out);
 void parts_flat_build_emitter_base_matrix(const struct flat_emitter *em,
 		const struct flat_key_stack *stack, mat4 out);
+void parts_flat_emitter_merge_key(const struct flat_emitter *em,
+		const struct flat_key_data_graphic *birth,
+		const struct flat_key_data_graphic *cur,
+		struct flat_key_data_graphic *out);
 void parts_flat_emitter_resolve_layer(
 		const struct flat_emitter *em,
 		const struct flat_key_data_graphic *key,

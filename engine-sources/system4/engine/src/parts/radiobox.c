@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <stdlib.h>
 #include "system4.h"
 #include "parts.h"
 #include "parts_internal.h"

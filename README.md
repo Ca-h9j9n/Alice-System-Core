@@ -1,6 +1,6 @@
 # Alice System Core
 
-[配布・Downloads (v1.0)](https://github.com/Ca-h9j9n/Alice-System-Core/releases/tag/v1.0) · [対応ソース / Complete corresponding source](https://github.com/Ca-h9j9n/Alice-System-Core/releases/download/v1.0/alice-system-1.0-source.tar.gz) · エンジンのソース / Engine source: [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
+[配布・Downloads (v1.1)](https://github.com/Ca-h9j9n/Alice-System-Core/releases/tag/v1.1) · [対応ソース / Complete corresponding source](https://github.com/Ca-h9j9n/Alice-System-Core/releases/download/v1.1/alice-system-1.1-source.tar.gz) · エンジンのソース / Engine source: [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
 
 [日本語](#日本語) · [English](#english)
 
@@ -200,7 +200,7 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 
 <a id="games-sy4"></a>
 
-#### `.sy4` — System 4（54件）
+#### `.sy4` — System 4（56件）
 
 [公式互換表 / Upstream compatibility table](https://github.com/nunuhara/xsystem4/blob/master/game_compatibility.md)
 
@@ -259,7 +259,9 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 | ランス01 光をもとめて | — |
 | Rance 01 - Quest for Hikari (EN) | — |
 | ランスIX－ヘルマン革命－ | — |
+| Rance IX - The Helmanian Revolution (EN) | 上流互換表で対応 / Supported upstream |
 | 武想少女隊ぶれいど☆ブライダーズ | — |
+| イブニクル | 上流互換表で対応 / Supported upstream |
 
 ### 謝辞
 
