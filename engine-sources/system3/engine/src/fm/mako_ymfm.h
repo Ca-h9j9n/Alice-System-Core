@@ -11,6 +11,7 @@ public:
 	MakoYmfm(int rate, std::vector<uint8_t> data, bool legacy_timer = false);
 	void Process(int16_t* stream, int len);
 	void get_mark(int* mark, int* loop);
+	using MakoFM::WaitForNextLoop;
 
 private:
 	// we use an int64_t as emulated time, as a 32.32 fixed point value

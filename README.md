@@ -26,7 +26,7 @@ Alice System Coreは、アリスソフト様のSystem 1〜3、System 3.5〜3.9�
 | `.s35` | `ランス5D.s35` | シナリオALD（例 `*SA.ALD`）と関連データがあるフォルダ |
 | `.sy4` | `ランス・クエスト.sy4` | `System40.ini` または `AliceStart.ini` があるフォルダ |
 
-Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のように作成できます。RetroArchの **コンテンツをロード** から空ファイルを開き、**Alice_System** を選びます。ファイル名で履歴からゲームを探せます。拡張子は大文字の `.SY3`・`.S35`・`.SY4` でも起動できます。
+Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` を実行すると空ファイルを作成できます。既存のファイルの内容は変更しません。RetroArchの **コンテンツをロード** から空ファイルを開き、**Alice_System** を選びます。ファイル名で履歴からゲームを探せます。拡張子は大文字の `.SY3`・`.S35`・`.SY4` でも起動できます。
 
 ### 同じタイトルに複数の版があるとき
 
@@ -43,7 +43,7 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 
 ### 音源とセーブ
 
-ゲームごとに書き込み可能なフォルダ（例 `RetroArch/roms/system3/otome/`）を使います。統合コアでSystem 3を開くときは、主DAT（例 `ADISK.DAT`）と同じ場所に `乙女戦記.sy3` を作ります。単体のSystem 3 Libretroで主DATを直接開くと履歴は `ADISK.DAT` になりますが、`.sy3` で開けばゲーム名を残せます。
+ゲームごとに書き込み可能なフォルダ（例 `RetroArch/roms/alice/otome/`）を使います。統合コアでSystem 3を開くときは、主DAT（例 `ADISK.DAT`）と同じ場所に `乙女戦記.sy3` を作ります。単体のSystem 3 Libretroで主DATを直接開くと履歴は `ADISK.DAT` になりますが、`.sy3` で開けばゲーム名を残せます。
 
 - **System 3** はFM音源とMP3再生に対応しています。CD音源に対応するゲームでは、ゲームフォルダ内の `bgm/` に、CDの曲番号どおりに `track02.mp3`、`track03.mp3` などを置きます。MP3が揃うとCD演奏が優先されるタイトルがあります。選択項目があるゲームでは、ゲーム内でFM音源へ切り替えられます。
 - **System 3.5／3.9** はゲームのALDに収録された音源に対応しています。『鬼畜王ランス』などCD演奏を使うゲームでは、同様に `bgm/track02.mp3` などを配置できます。
@@ -59,7 +59,7 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 - System 4では左スティックでカーソルを動かせます。十字キーも対応ゲームでカーソル移動に使え、ランスVIでは方向入力に使います。
 - System 3単体版は、Debian 13 x86_64、plumos-RK3566搭載RGB30、iPlay60 mini Turbo（Android 14）、Windows x86_64で『Rance 4.1』や『乙女戦記』を実機確認しました。確認内容と互換性はタイトルや環境によって異なります。統合コア独自の確認結果はリリース情報に記載します。
 
-### System3KAI ヒントディスク（v1.2）
+### System3KAI ヒントディスク（v1.21）
 
 System 3を独自拡張し、従来Unsupportedだったヒントディスクの一部に対応しました。以下はSystem 3側の `.sy3` で起動します。
 
@@ -315,7 +315,7 @@ Keep each game’s files together. Create a **zero-byte file** in the game’s f
 | `.s35` | `rance5d.s35` | The scenario ALD, such as `*SA.ALD`, and the rest of the game data |
 | `.sy4` | `rancequest.sy4` | `System40.ini` or `AliceStart.ini` |
 
-On Linux, run a command such as `touch 'otomesenki.sy3'` from the game’s folder. Use RetroArch’s **Load Content** to open the empty file with **Alice_System**. Its filename identifies the game in History. Uppercase extensions `.SY3`, `.S35`, and `.SY4` also work.
+On Linux, `touch 'otomesenki.sy3'` creates an empty file in the game’s folder if it does not exist. It leaves existing file contents unchanged. Use RetroArch’s **Load Content** to open the empty file with **Alice_System**. Its filename identifies the game in History. Uppercase extensions `.SY3`, `.S35`, and `.SY4` also work.
 
 ### Choosing the right edition
 
@@ -332,7 +332,7 @@ Check the edition information supplied with your copy and keep the original name
 
 ### Audio and saving
 
-Use a writable folder for each game, for example `RetroArch/roms/system3/otome/`. For System 3 on Alice_System, place `otomesenki.sy3` beside the main DAT (for example, `ADISK.DAT`). Opening the DAT directly in the standalone System 3 Libretro core produces an `ADISK.DAT` history entry. Launching via `.sy3` lets you keep the game name in History.
+Use a writable folder for each game, for example `RetroArch/roms/alice/otome/`. For System 3 on Alice_System, place `otomesenki.sy3` beside the main DAT (for example, `ADISK.DAT`). Opening the DAT directly in the standalone System 3 Libretro core produces an `ADISK.DAT` history entry. Launching via `.sy3` lets you keep the game name in History.
 
 - **System 3** supports FM synthesis and MP3 playback. For games that support CD audio, place files such as `track02.mp3` and `track03.mp3` inside the game’s `bgm/` folder, matching the CD track numbers. Some titles prefer CD audio when those tracks are available. Games with an in-game sound option let you switch to FM there.
 - **System 3.5/3.9** supports audio stored in the game’s ALD archives. For games that use CD music, such as Kichikuou Rance, the same `bgm/track02.mp3` layout can be used.
@@ -348,7 +348,7 @@ Use each game’s own save and load functions. System 3 saves in the game folder
 - In System 4, the left stick moves the cursor. The D-pad can also move it in compatible games and serves as directional input in Rance VI.
 - The standalone System 3 core was tested with Rance 4.1 and Otome Senki across Debian 13 x86_64, RGB30 with plumos-RK3566, iPlay60 mini Turbo (Android 14), and Windows x86_64. Coverage and compatibility vary by title and platform. See the release notes for testing specific to the unified core.
 
-### System3KAI hint disks (v1.2)
+### System3KAI hint disks (v1.21)
 
 System 3 has been extended to support some previously unsupported hint disks. Use `.sy3` for RANCE 2 HINT DISC, [闘神都市] ヒントDISK, ランス3 ヒントディスク, and ランス4 option disk. Keep the original filenames and required base-game volumes together. RANCE 2 requires the base-game CG volumes. Toushin requires the original `MAKO.COM` for its FM instruments.
 

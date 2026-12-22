@@ -67,6 +67,9 @@ void MakoFM::MainLoop() {
 			SetFMTone(ch, PresetFMTone);
 			if (work[ch].part_enable == PART_DISABLED)
 				continue;
+			// Use the first active part as the loop reference for early MAKO.
+			if (legacy_timer)
+				loop_reference = 1u << ch;
 			ExecPan(ch);
 			ExecSequence(ch, true);
 		}

@@ -1301,7 +1301,8 @@ public:
 							ags->get_pixel(SCREEN_BACK, px, 16 + y));
 				ags->invalidate_screen(0, 336, 640, 16);
 			}
-			// Hold the final composition until the music reaches its loop.
+			// Wait for the next FM loop after the text has finished.
+			mako->wait_for_next_music_loop();
 			while (!terminate && !skipped && mako->check_music()) {
 				if (get_key(false) & 0x10) { skipped = true; break; }
 				sys_sleep(16);

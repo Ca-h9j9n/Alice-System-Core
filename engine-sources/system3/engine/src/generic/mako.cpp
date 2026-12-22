@@ -268,6 +268,23 @@ std::unique_ptr<MakoYmfm> fm;
 std::unique_ptr<MAKOMidi> midi;
 std::unique_ptr<AldMidi> ald_midi;
 std::unique_ptr<SimpleMidi> simple_midi;
+// The hint disk's text is synchronized to its MAKO sequence.  An optional
+// MIDI archive can have a different duration, so retain the silent sequencer
+// as the reference and restart both sources at its loop boundary.
+class ToushinSequenceClock final : public MakoFM {
+    uint64_t frames = 0;
+    void SetReg(RegType, uint8_t, uint8_t) override {}
+public:
+    explicit ToushinSequenceClock(std::vector<uint8_t> data)
+        : MakoFM(std::move(data), true) {}
+    void advance(unsigned count) {
+        frames += count;
+        while (GetTime() * SAMPLE_RATE / 1000.0 <= frames)
+            MainLoop();
+    }
+};
+std::unique_ptr<ToushinSequenceClock> toushin_clock;
+
 
 bool use_ald_midi(const GameId& id) {
 	return id.is(GameId::RANCE2_HINT) || id.is(GameId::RANCE3_HINT) ||
@@ -304,6 +321,8 @@ void audio_callback(void*, Uint8* stream, int len)
 {
 	std::lock_guard<std::mutex> guard(audio_mutex);
 	SDL_memset(stream, 0, len);
+	if (toushin_clock)
+		toushin_clock->advance(len / 4);
 	if (fm) {
 		int frames = len / 4;
 		int16_t* tmp = SDL_stack_alloc(int16_t, frames * 2);
@@ -488,6 +507,15 @@ void MAKO::play_music(int page)
 		return;
 
 	stop_music();
+	if (game_id.is(GameId::TOUSHIN_HINT)) {
+		auto data = amus.load_fm(game_id, page);
+		if (!data.empty()) {
+			auto clock = std::make_unique<ToushinSequenceClock>(std::move(data));
+			audio_lock();
+			toushin_clock = std::move(clock);
+			audio_unlock();
+		}
+	}
 
 	// Rance 4's second WAV volume contains the recorded BGM at 1000..1041.
 	if (game_id.is(GameId::RANCE4_OPT) && g_device) {
@@ -505,7 +533,9 @@ void MAKO::play_music(int page)
 		}
 	}
 
-	if (use_ald_midi(game_id) && mixer.active()) {
+	// SDL_mixer does not expose MIDI loop position. Toushin's opening
+	// restarts on the first loop, so use the position-aware MIDI player.
+	if (use_ald_midi(game_id) && !game_id.is(GameId::TOUSHIN_HINT) && mixer.active()) {
 		auto data = read_ald_midi(page);
 		if (!data.empty() && mixer.play(std::move(data), next_loop)) {
 			current_music = page;
@@ -582,6 +612,7 @@ void MAKO::play_music(int page)
 		auto f = std::make_unique<MakoYmfm>(SAMPLE_RATE, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
 		audio_lock();
 		fm = std::move(f);
+		toushin_clock.reset();
 		audio_unlock();
 	} else if (midi->is_available()) {
 		if (!midi->play(game_id, amus, mda, page, next_loop))
@@ -593,6 +624,9 @@ void MAKO::play_music(int page)
 
 void MAKO::stop_music()
 {
+	audio_lock();
+	toushin_clock.reset();
+	audio_unlock();
 	if (mixer.active()) mixer.stop();
 	if (music || fm || ald_midi || simple_midi) {
 		audio_lock();
@@ -608,8 +642,25 @@ void MAKO::stop_music()
 	current_music = 0;
 }
 
+void MAKO::wait_for_next_music_loop()
+{
+	audio_lock();
+	if (toushin_clock) toushin_clock->WaitForNextLoop();
+	if (fm) fm->WaitForNextLoop();
+	audio_unlock();
+}
+
 bool MAKO::check_music()
 {
+	if (game_id.is(GameId::TOUSHIN_HINT)) {
+		audio_lock();
+		if (toushin_clock && (ald_midi || simple_midi)) {
+			bool playing = !toushin_clock->Looped();
+			audio_unlock();
+			return playing;
+		}
+		audio_unlock();
+	}
 	if (mixer.active() && mixer.has_music()) return mixer.playing();
 	audio_lock();
 	if (simple_midi) { bool playing = !simple_midi->has_looped(); audio_unlock(); return playing; }

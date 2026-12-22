@@ -17,8 +17,13 @@ public:
 	void MainLoop();
 
 	double GetTime() const { return time_ms; }
-	bool Looped() const { return part_looped == (1 << MAKO_MAXCH) - 1; }
+	bool Looped() const {
+        if (legacy_timer && loop_reference)
+            return (part_looped & loop_reference) != 0;
+        return part_looped == (1 << MAKO_MAXCH) - 1;
+    }
 	uint8_t GetMark() const { return current_mark; }
+	void WaitForNextLoop() { part_looped &= ~loop_reference; }
 
 protected:
 	enum RegType {
@@ -129,6 +134,7 @@ private:
 	uint8_t cmdFF;
 
 	unsigned part_looped = 0;
+	unsigned loop_reference = 0;
 	double time_ms = 0;
 	uint8_t current_mark = 0;
 };

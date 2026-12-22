@@ -33,6 +33,7 @@ public:
 	void play_music(int page);
 	void stop_music();
 	bool check_music();
+	void wait_for_next_music_loop();
 	void get_mark(int* mark, int* loop);
 
 	void play_pcm(int page, int loops);

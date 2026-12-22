@@ -141,5 +141,6 @@ public:
             ++position;
         }
     }
+    uint64_t duration_samples() const { return length; }
     bool has_looped() const { return looped; }
 };

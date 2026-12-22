@@ -1,6 +1,8 @@
-# Alice System Core v1.2
+# Alice System Core v1.21
 
 ## 日本語
+
+- 闘神都市ヒントディスクで、闘神MA.ALD使用時も文章と音楽をFMシーケンスのループ位置で再開始するよう修正しました。ALDとFMの実機動作を確認しました。
 
 - System3を独自拡張してUnsupportedのヒントディスクの一部を動作できるようにしました。
 - RANCE 2 HINT DISC、[闘神都市] ヒントDISK、ランス3 ヒントディスク、ランス4 option diskに対応しました。System3KAIのランス4向け Y 6、Y 16、Y 20,0 の修正を取り込みました。Y 20 の非ゼロ指定と全イベントは未検証です。
@@ -14,6 +16,8 @@
 - 4環境のコアとinfoのファイル名を alice_system_libretro に統一し、RetroArchでのコア識別を改善しました。
 
 ## English
+
+- Fixed the Toushin Toshi Hint Disk intro when using `闘神MA.ALD`. The text and MIDI restart at the FM sequence loop boundary. Both ALD and FM were verified on device.
 
 - Extended System 3 to run some previously unsupported hint disks.
 - Added RANCE 2 HINT DISC, Toushin Toshi Hint Disk, Rance 3 Hint Disk and Rance 4 Option Disk. Included System3KAI fixes for Rance 4 Y 6, Y 16 and Y 20,0. Nonzero Y 20 values and full event coverage remain unverified.
