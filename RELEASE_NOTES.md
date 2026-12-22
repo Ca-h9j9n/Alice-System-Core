@@ -1,19 +1,29 @@
-# Alice System Core v1.1
+# Alice System Core v1.2
 
 ## 日本語
 
-- System 4 を xsystem4 `f872db675204d0ac96224e5ebad7bcdd0763ae17` に更新しました。
-- 部品の当たり判定、描画、セーブ、音声ループとミキサーなどの上流修正を取り込みました。
-- 上流互換表で対応となった『イブニクル』と英語版『Rance IX』を一覧に追加しました。Alice System Coreでの両作品の動作は未検証です。
-- System 3・3.5のエンジンと起動拡張子は従来どおりです。Linux x86_64で『三匹が』の映像と音声の起動を確認しました。
+- System3を独自拡張してUnsupportedのヒントディスクの一部を動作できるようにしました。
+- RANCE 2 HINT DISC、[闘神都市] ヒントDISK、ランス3 ヒントディスク、ランス4 option diskに対応しました。System3KAIのランス4向け Y 6、Y 16、Y 20,0 の修正を取り込みました。Y 20 の非ゼロ指定と全イベントは未検証です。
+- 同タイトル本編のSystem3.5用の音楽データ（例 闘神MA.ALD、ﾗﾝｽ4WB.ald）を同じフォルダに置くと、対応曲をFM音源と置き換えて再生できます。ランス4にはWAとWBの両巻が必要です。
+- System3KAIの差分とLibretro移植差分を分離し、今後のsystem3-sdl2更新に備えました。System 3.5とSystem 4のエンジンはv1.1から変更していません。
 
-4環境の配布物と対応ソースを添付しています。導入方法と保存先はREADMEを参照してください。
+- RANCE 2 HINT DISCのメニュークリック位置処理をSystem3KAIに合わせて修正しました。SFランスではシステムディレクトリのPC-98 BIOSを利用できます。
+
+- RANCE 2 HINT DISCのメニューでZキー（RetroPad B）を押すと開発物語へ進む問題を修正しました。全4環境のSystem3KAIを再ビルドしました。
+
+- 4環境のコアとinfoのファイル名を alice_system_libretro に統一し、RetroArchでのコア識別を改善しました。
 
 ## English
 
-- Updated System 4 to xsystem4 `f872db675204d0ac96224e5ebad7bcdd0763ae17`.
-- Includes upstream fixes for parts, rendering, saves, audio looping and mixing.
-- Added Evenicle (Japanese) and Rance IX (English) to the list based on upstream compatibility. These titles have not been tested in Alice System Core.
-- System 3 and 3.5 engines and launch extensions are unchanged. Startup video and audio were checked on Linux x86_64 with Sanbiki ga.
+- Extended System 3 to run some previously unsupported hint disks.
+- Added RANCE 2 HINT DISC, Toushin Toshi Hint Disk, Rance 3 Hint Disk and Rance 4 Option Disk. Included System3KAI fixes for Rance 4 Y 6, Y 16 and Y 20,0. Nonzero Y 20 values and full event coverage remain unverified.
+- Place matching System 3.5 music archives beside the game data to replace FM for supported tracks, for example `闘神MA.ALD` or `ﾗﾝｽ4WB.ald`. Rance 4 requires both WA and WB volumes.
+- Separated the System3KAI and Libretro patches for future upstream updates. The System 3.5 and System 4 engines remain unchanged from v1.1.
 
-The release includes four platform ZIPs and corresponding source. See the README for installation and save locations.
+See README for installation, audio requirements and limitations.
+
+RANCE 2 HINT DISC menu clicks now resolve against the clicked row. SF Rance can use the PC-98 BIOS in the system directory.
+
+RANCE 2 HINT DISC no longer falls through to the development story when the menu is cancelled with RetroPad B (Z on the default keyboard mapping). System 3 KAI was rebuilt for all four targets.
+
+All four platforms now use the alice_system_libretro core and info filename to improve core identification in RetroArch.

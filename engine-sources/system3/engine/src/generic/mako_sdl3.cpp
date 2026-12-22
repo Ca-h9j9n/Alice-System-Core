@@ -13,6 +13,8 @@
 #include "mako.h"
 #include "mako_midi.h"
 #include "music_decoder.h"
+#include "bgm_mp3.h"
+#include "ald_midi.h"
 #include "fm/mako_ymfm.h"
 #include "config.h"
 #include "dri.h"
@@ -26,10 +28,18 @@ class Music {
 public:
 	// loops: number of times to play; 0 means loop forever.
 	Music(SDL_AudioDeviceID device, const std::string& path, int loops)
-		: decoder(create_music_decoder(path)), loops_(loops)
+		: Music(device, create_music_decoder(path), loops) {}
+	Music(SDL_AudioDeviceID device, std::unique_ptr<MusicDecoder> source, int loops)
+		: decoder(std::move(source)), loops_(loops)
 	{
 		if (!decoder)
 			return;
+		// Reject empty or undecodable files before entering the playback loop.
+		if (decoder->decode(1024).frames <= 0) {
+			decoder.reset();
+			return;
+		}
+		decoder->seek_start();
 		const SDL_AudioSpec& src_spec = decoder->spec();
 		SDL_AudioSpec device_spec;
 		SDL_GetAudioDeviceFormat(device, &device_spec, nullptr);
@@ -52,6 +62,12 @@ public:
 	}
 
 	bool is_open() const { return stream != nullptr; }
+	bool has_looped() const {
+		SDL_LockAudioStream(stream);
+		bool result = looped;
+		SDL_UnlockAudioStream(stream);
+		return result;
+	}
 
 	bool is_playing() const
 	{
@@ -85,6 +101,7 @@ private:
 				SDL_FlushAudioStream(stream);
 				input_finished = true;
 			} else {
+				looped = true;
 				decoder->seek_start();
 			}
 			return;
@@ -101,6 +118,7 @@ private:
 	SDL_AudioStream* stream = nullptr;
 	int loops_;  // number of times to play, 0 for infinite loop
 	bool playing = false;
+	bool looped = false;
 	bool input_finished = false;
 };
 
@@ -117,8 +135,8 @@ const int8_t DPSALL_tracks[] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 
 class FmStream {
 public:
-	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data)
-		: FmStream(device, std::move(data), device_format(device)) {}
+	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, bool legacy_timer)
+		: FmStream(device, std::move(data), device_format(device), legacy_timer) {}
 	~FmStream() { SDL_DestroyAudioStream(stream); }  // unbinds and stops fill()
 
 	// FM music keeps playing until every channel has looped.
@@ -131,8 +149,8 @@ public:
 	}
 
 private:
-	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, const SDL_AudioSpec& device_spec)
-		: ymfm(device_spec.freq, std::move(data))
+	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, const SDL_AudioSpec& device_spec, bool legacy_timer)
+		: ymfm(device_spec.freq, std::move(data), legacy_timer)
 	{
 		SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 2, device_spec.freq };
 		stream = SDL_CreateAudioStream(&src_spec, &device_spec);
@@ -170,6 +188,46 @@ SDL_AudioDeviceID g_device;
 std::unique_ptr<Music> music;
 std::unique_ptr<FmStream> fm;
 std::unique_ptr<MAKOMidi> midi;
+// FluidSynth is rendered at the device rate into its own SDL stream.
+class AldMidiStream {
+public:
+	AldMidi synth;
+	SDL_AudioStream* stream = nullptr;
+	bool open(std::vector<uint8_t> data, SDL_AudioDeviceID device, int loops) {
+		SDL_AudioSpec output;
+		if (!SDL_GetAudioDeviceFormat(device, &output, nullptr)) return false;
+		if (!synth.open(std::move(data), output.freq, loops)) return false;
+		SDL_AudioSpec input = {};
+		input.freq = output.freq;
+		input.format = SDL_AUDIO_S16;
+		input.channels = 2;
+		stream = SDL_CreateAudioStream(&input, &output);
+		if (!stream) return false;
+		SDL_SetAudioStreamGetCallback(stream, [](void* self, SDL_AudioStream* stream, int amount, int) {
+			auto* obj = static_cast<AldMidiStream*>(self);
+			while (amount > 0) {
+				int16_t buf[2048];
+				int frames = std::min(1024, (amount + 3) / 4);
+				obj->synth.render(buf, frames);
+				if (!SDL_PutAudioStreamData(stream, buf, frames * 4)) break;
+				amount -= frames * 4;
+			}
+		}, this);
+		return SDL_BindAudioStream(device, stream);
+	}
+	~AldMidiStream() { if (stream) SDL_DestroyAudioStream(stream); }
+	bool looped() {
+		SDL_LockAudioStream(stream);
+		bool result = synth.has_looped();
+		SDL_UnlockAudioStream(stream);
+		return result;
+	}
+};
+std::unique_ptr<AldMidiStream> ald_midi;
+bool use_ald_midi(const GameId& id) {
+	return id.is(GameId::RANCE2_HINT) || id.is(GameId::RANCE3_HINT) ||
+	       id.is(GameId::RANCE4_OPT) || id.is(GameId::TOUSHIN_HINT);
+}
 
 // PCM playback.  pcm_loops is the number of remaining plays, or -1 for an
 // infinite loop.  pcm_stream's get-callback re-feeds pcm_src.
@@ -195,7 +253,7 @@ void SDLCALL pcm_audio_callback(void*, SDL_AudioStream* stream, int additional_a
 } // namespace
 
 MAKO::MAKO(const Config& config, const GameId& game_id) :
-	use_fm(config.use_fm),
+	use_fm(config.use_fm || game_id.is(GameId::TOUSHIN_HINT)),
 	current_music(0),
 	next_loop(0),
 	game_id(game_id)
@@ -212,7 +270,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
 	}
 #endif
 
-	amus.open("AMUS.DAT");
+	amus.open(game_id.is(GameId::RANCE2_HINT) ? "GMUS.DAT" : "AMUS.DAT");
 	awav.open("AWAV.DAT");
 	amse.open("AMSE.DAT");
 	mda.open("AMUS.MDA");
@@ -268,8 +326,48 @@ void MAKO::play_music(int page)
 
 	stop_music();
 
-	size_t track = page < 100 ? cd_track[page] : 0;
-	if (track && is_cd_available()) {
+	if (game_id.is(GameId::RANCE4_OPT) && g_device) {
+		auto data = read_rance4_wave_bgm(page);
+		if (!data.empty()) {
+			auto m = std::make_unique<Music>(g_device, create_ogg_decoder(std::move(data)), next_loop);
+			if (m->is_open()) {
+				music = std::move(m);
+				current_music = page;
+				next_loop = 0;
+				return;
+			}
+		}
+	}
+
+	if (use_ald_midi(game_id) && g_device) {
+		auto data = read_ald_midi(page);
+		if (!data.empty()) {
+			auto m = std::make_unique<AldMidiStream>();
+			if (m->open(std::move(data), g_device, next_loop)) {
+				ald_midi = std::move(m);
+				current_music = page;
+				next_loop = 0;
+				return;
+			}
+			WARNING("Cannot initialize FluidSynth; using FM");
+		}
+	}
+
+	if (!use_ald_midi(game_id)) {
+		const std::string mp3_path = find_bgm_mp3(page);
+		if (g_device && !mp3_path.empty()) {
+			auto m = std::make_unique<Music>(g_device, mp3_path, next_loop);
+			if (m->is_open()) {
+				music = std::move(m);
+				current_music = page;
+				next_loop = 0;
+				return;
+			}
+		}
+	}
+
+	size_t track = page > 0 && page < 100 ? cd_track[page] : 0;
+	if (!use_ald_midi(game_id) && track && is_cd_available()) {
 		if (track >= playlist.size() || !playlist[track])
 			return;
 		const char* file = playlist[track];
@@ -286,11 +384,11 @@ void MAKO::play_music(int page)
 			music.reset();
 			return;
 		}
-	} else if (use_fm) {
-		std::vector<uint8_t> data = amus.load(page);
+	} else if (use_fm || use_ald_midi(game_id)) {
+		std::vector<uint8_t> data = amus.load_fm(game_id, page);
 		if (data.empty())
 			return;
-		fm = std::make_unique<FmStream>(g_device, std::move(data));
+		fm = std::make_unique<FmStream>(g_device, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
 	} else if (midi->is_available()) {
 		if (!midi->play(game_id, amus, mda, page, next_loop))
 			return;
@@ -301,6 +399,7 @@ void MAKO::play_music(int page)
 
 void MAKO::stop_music()
 {
+	ald_midi.reset();
 	music.reset();
 	fm.reset();
 	if (midi->is_available())
@@ -310,10 +409,11 @@ void MAKO::stop_music()
 
 bool MAKO::check_music()
 {
+	if (ald_midi) return !ald_midi->looped();
 	if (fm)
 		return fm->is_playing();
 	if (music)
-		return music->is_playing();
+		return music->is_playing() && !music->has_looped();
 	return midi->is_playing();
 }
 
@@ -376,8 +476,14 @@ void MAKO::select_sound(BGMDevice dev)
 
 void MAKO::get_mark(int* mark, int* loop)
 {
+	if (ald_midi) { *mark = 0; *loop = ald_midi->looped() ? 1 : 0; return; }
 	if (fm) {
 		fm->get_mark(mark, loop);
+		return;
+	}
+	if (music) {
+		*mark = 0;
+		*loop = music->has_looped() ? 1 : 0;
 		return;
 	}
 	midi->get_mark(mark, loop);

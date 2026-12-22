@@ -4,7 +4,7 @@
 
 `engine-sources/` に同梱3エンジンの対応ソースと依存ソースを収録しています。`payloads/` には公開版の組み立てに使ったエンジンのバイナリを収録しています。ゲームデータはビルドに不要です。
 
-Linux x86_64ではDebian 13、Linux ARM64ではBookwormのAArch64クロスツールチェーン、AndroidではNDK r27d、WindowsではMinGW-w64 POSIX版を使用します。Androidは `ANDROID_NDK` にNDKのパスを設定してください。ソースのルートで `./build-packaged-core.sh <target>` を実行すると、`build/<target>/` に `alice_system.so` または `alice_system.dll` ができます。
+Linux x86_64ではDebian 13、Linux ARM64ではBookwormのAArch64クロスツールチェーン、AndroidではNDK r27d、WindowsではMinGW-w64 POSIX版を使用します。Androidは `ANDROID_NDK` にNDKのパスを設定してください。ソースのルートで `./build-packaged-core.sh <target>` を実行すると、`build/<target>/` に `alice_system_libretro.so` または `alice_system_libretro.dll` ができます。
 
 ## English
 

@@ -86,9 +86,13 @@ void game_coroutine_entry()
 
 namespace system3_libretro_engine {
 
+static std::string system_dir;
+const std::string& get_system_directory() { return system_dir; }
+
 bool initialize(
     const std::string& game_directory,
-    const std::string& save_directory)
+    const std::string& save_directory,
+    const std::string& system_directory)
 {
     if (initialized)
         return false;
@@ -96,6 +100,7 @@ bool initialize(
     if (game_directory.empty() || save_directory.empty())
         return false;
 
+    system_dir = system_directory;
     host_thread = co_active();
 
     if (!host_thread)

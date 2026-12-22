@@ -5,7 +5,9 @@
 */
 
 #include "dri.h"
+#include "fm/toushin_music.h"
 #include <memory>
+#include <set>
 #include <string.h>
 #include "game_id.h"
 #include "fileio.h"
@@ -30,7 +32,7 @@ void Dri::open(const char* file_name)
 
 std::vector<uint8> Dri::load(int page)
 {
-	if (static_cast<size_t>(page) >= link_table.size() / 2)
+	if (page <= 0 || static_cast<size_t>(page) >= link_table.size() / 2)
 		return {};
 
 	int disk_index = link_table[(page - 1) * 2];
@@ -40,8 +42,14 @@ std::vector<uint8> Dri::load(int page)
 
 	fname[0] = 'A' + disk_index - 1;
 	auto fio = FILEIO::open(fname.c_str(), FILEIO_READ_BINARY);
-	if (!fio)
+	if (!fio) {
+		// Multi-volume games may reference files outside the hint disk.
+		// Report each missing volume once so the user can supply it.
+		static std::set<std::string> reported;
+		if (reported.insert(fname).second)
+			WARNING("Missing archive volume %s (requested page %d)", fname.c_str(), page);
 		return {};
+	}
 
 	fio->seek(link_index * 2, SEEK_SET);
 	int start_sector = fio->getw();
@@ -54,6 +62,27 @@ std::vector<uint8> Dri::load(int page)
 	fio->read(buffer.data(), 256 * (end_sector - start_sector));
 
 	return buffer;
+}
+
+std::vector<uint8_t> Dri::load_fm(const GameId& game_id, int page)
+{
+	auto score = load(page);
+	if (!game_id.is(GameId::TOUSHIN_HINT) || score.empty())
+		return score;
+
+	auto driver = FILEIO::open("MAKO.COM", FILEIO_READ_BINARY);
+	uint8_t bank[64 * 51];
+	// The 7285-byte driver addresses the bank at 0xa19 (COM origin 0x100).
+	if (!driver || driver->seek(0, SEEK_END) || driver->tell() != 7285 ||
+	    driver->seek(0x919, SEEK_SET) || !driver->read(bank, sizeof(bank)) ||
+	    bank[0] != 0x3a || bank[5] != 15) {
+		WARNING("Toushin Hint: original MAKO.COM required for FM instruments");
+		return {};
+	}
+	auto music = toushin_hint::convert(score, bank);
+	if (music.empty())
+		WARNING("Toushin Hint: unsupported music page %d", page);
+	return music;
 }
 
 // static

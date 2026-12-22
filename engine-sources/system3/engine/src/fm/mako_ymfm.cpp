@@ -4,14 +4,11 @@
 
 const int OPNA_CLOCK = 3993600 * 2;
 
-int16_t mixSample(int32_t fm, int32_t ssg) {
-	return ymfm::clamp(fm * 2 + ssg / 2, -32768, 32767);
-}
-
-MakoYmfm::MakoYmfm(int rate, std::vector<uint8_t> data) :
-	MakoFM(std::move(data)),
+MakoYmfm::MakoYmfm(int rate, std::vector<uint8_t> data, bool legacy_timer) :
+	MakoFM(std::move(data), legacy_timer),
 	sample_rate(rate),
-	opna(*this)
+	opna(*this),
+	legacy_output(legacy_timer)
 {
 	opna.set_fidelity(ymfm::OPN_FIDELITY_MIN);
 	opna.reset();
@@ -37,6 +34,12 @@ void MakoYmfm::Process(int16_t* stream, int len) {
 		int dt = t - last_sync;
 		last_sync = t;
 		int samples = sample_rate * dt / 1000;
+		if (legacy_output) {
+			// Keep the fractional Timer A period across sequencer ticks.
+			int64_t frames = static_cast<int64_t>(GetTime() * sample_rate / 1000.0);
+			samples = static_cast<int>(frames - legacy_frames);
+			legacy_frames = frames;
+		}
 		if (samples > len) {
 			samples_left = samples - len;
 			samples = len;
@@ -70,8 +73,15 @@ void MakoYmfm::Generate(int16_t* buf, int samples) {
 			opna.generate(&opna_output);
 			opna_pos += opna_step;
 		}
-		buf[i] = mixSample(opna_output.data[0], opna_output.data[2]);
-		buf[i+1] = mixSample(opna_output.data[1], opna_output.data[2]);
+		for (int ch = 0; ch < 2; ++ch) {
+			int32_t sample = opna_output.data[ch] * 2 + opna_output.data[2] / 2;
+			if (legacy_output) {
+				// AC-couple the combined FM and unipolar SSG signal (~12 Hz).
+				dc[ch] += (sample - dc[ch]) * (75.0 / sample_rate);
+				sample -= static_cast<int32_t>(dc[ch]);
+			}
+			buf[i + ch] = ymfm::clamp(sample, -32768, 32767);
+		}
 		output_pos += output_step;
 	}
 }

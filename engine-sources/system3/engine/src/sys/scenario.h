@@ -27,7 +27,7 @@ public:
 	uint8_t fetch_command();
 	void update_cmd_addr() { cmd_addr_ = addr_; }
 
-	uint8_t getd() { return data_[addr_++]; }
+	uint8_t getd();
 	uint16_t getw() {
 		uint16_t w = data_[addr_++];
 		w |= data_[addr_++] << 8;

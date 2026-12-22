@@ -13,7 +13,7 @@ const int MAKO_MAXCH = 9;
 // [2] http://mydocuments.g2.xrea.com/html/p6/makop6.html
 class MakoFM {
 public:
-	explicit MakoFM(std::vector<uint8_t> data);
+	explicit MakoFM(std::vector<uint8_t> data, bool legacy_timer = false);
 	void MainLoop();
 
 	double GetTime() const { return time_ms; }
@@ -120,6 +120,7 @@ private:
 	const std::vector<uint8_t> data;
 	uint16_t tone_offset;
 	uint16_t ver;
+	bool legacy_timer;
 
 	uint8_t mixer = 0xbf;
 	uint8_t hwlfo = 0;
@@ -129,7 +130,7 @@ private:
 
 	unsigned part_looped = 0;
 	double time_ms = 0;
-	uint8_t current_mark;
+	uint8_t current_mark = 0;
 };
 
 #endif // MAKOFM_H_

@@ -1,0 +1,3024 @@
+diff --git a/src/common.h b/src/common.h
+index 6f54c56263f5f8936ef0c8b9e8abb76d20bba786..65c057cc70119f55a4351aae63b443c19e45e717 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -11,6 +11,14 @@
+ 
+ #include <stdint.h>
+ 
++// Game-engine time source. Libretro supplies virtual frame time.
++#ifdef SYSTEM3_LIBRETRO
++uint32_t system3_get_ticks();
++void system3_sleep(int ms);
++#else
++#define system3_get_ticks SDL_GetTicks
++#endif
++
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
+ #else
+diff --git a/src/config.cpp b/src/config.cpp
+index 257cfb074eb8884cbf627d6b2b67300e5b80cf7a..a07fc8c30a15aa62a94f6360582d091ced9e2e82 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -1,4 +1,5 @@
+ #include "config.h"
++#include "fileio.h"
+ 
+ #include "common.h"
+ #include <tuple>
+@@ -171,7 +172,8 @@ Config::Config(int argc, char *argv[])
+ 
+ void Config::load_ini()
+ {
+-	FILE *fp = fopen(INIFILENAME, "r");
++	std::string ini_path = FILEIO::get_gamedir() + "/" + INIFILENAME;
++	FILE *fp = fopen(ini_path.c_str(), "r");
+ 	if (!fp)
+ 		return;
+ 
+diff --git a/src/fileio.cpp b/src/fileio.cpp
+index f711c5b514cbf467e8e1987d6564db6aea719ab5..96a7d4a96d04e943cb43eb2d5cd85f73364d0097 100644
+--- a/src/fileio.cpp
++++ b/src/fileio.cpp
+@@ -16,6 +16,7 @@
+ #include <emscripten.h>
+ #endif
+ 
++std::string FILEIO::gamedir = ".";
+ std::string FILEIO::savedir = ".";
+ 
+ namespace {
+@@ -46,6 +47,13 @@ std::string FindFile(const std::string& dir, const char* filename) {
+ 
+ } // namespace
+ 
++void FILEIO::set_gamedir(const std::string& dir)
++{
++    gamedir = dir.empty() ? "." : dir;
++    while (gamedir.size() > 1 && gamedir.back() == '/')
++        gamedir.pop_back();
++}
++
+ void FILEIO::set_savedir(const std::string& dir)
+ {
+ 	savedir = dir;
+@@ -71,7 +79,7 @@ FILEIO::~FILEIO(void)
+ std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
+ {
+ 	std::string path =
+-		FindFile((mode & FILEIO_SAVEDATA) ? savedir : ".", file_name);
++		FindFile((mode & FILEIO_SAVEDATA) ? savedir : gamedir, file_name);
+ 
+ 	mode &= ~FILEIO_SAVEDATA;
+ 
+diff --git a/src/fileio.h b/src/fileio.h
+index b561b94ff66da47915b249e5d1ee2eefcc6cf71e..083c41ec69a55422f7c38e969f70ceb782ca9065 100644
+--- a/src/fileio.h
++++ b/src/fileio.h
+@@ -22,6 +22,7 @@ class FILEIO
+ private:
+ 	FILEIO(FILE* fp_, int mode) : fp(fp_), mode_(mode) {}
+ 
++	static std::string gamedir;
+ 	static std::string savedir;
+ 	FILE* fp;
+ 	int mode_;
+@@ -29,6 +30,8 @@ private:
+ public:
+ 	~FILEIO();
+ 
++	static void set_gamedir(const std::string& dir);
++	static const std::string& get_gamedir() { return gamedir; }
+ 	static void set_savedir(const std::string& dir);
+ 	static int stat_save(int index, struct stat* buf);
+ 	static std::unique_ptr<FILEIO> open(const char *file_name, int mode);
+diff --git a/src/generic/mako.cpp b/src/generic/mako.cpp
+index 5817ebbefe0e30a5b9a7210f5f84026f5cd7413f..412ba3a612450f368be005b55e3109b2b7efa1aa 100644
+--- a/src/generic/mako.cpp
++++ b/src/generic/mako.cpp
+@@ -10,6 +10,14 @@
+ #include <string>
+ #include <vector>
+ #include <limits.h>
++#include <cstdlib>
++
++#ifdef SYSTEM3_LIBRETRO
++#include <filesystem>
++#include <algorithm>
++#include <cctype>
++#include <map>
++#endif
+ #include "sdl_compat.h"
+ 
+ #include "mako.h"
+@@ -17,13 +25,132 @@
+ #include "music_decoder.h"
+ #include "bgm_mp3.h"
+ #include "ald_midi.h"
++#include "simple_midi.h"
+ #include "fm/mako_ymfm.h"
+ #include "config.h"
++#include "fileio.h"
+ #include "dri.h"
+ #include "game_id.h"
+ 
+ namespace {
+ 
++#ifdef SYSTEM3_LIBRETRO
++// Discover numbered audio files without modifying game data.
++// Track numbers are preserved; missing tracks remain absent.
++static std::map<int, std::string> discover_bgm_files()
++{
++    namespace fs = std::filesystem;
++
++    std::map<int, std::string> tracks;
++    const fs::path game_dir(FILEIO::get_gamedir());
++
++    std::error_code ec;
++
++    for (const auto& dir_entry :
++         fs::directory_iterator(game_dir, ec)) {
++        if (ec)
++            break;
++
++        if (!dir_entry.is_directory(ec))
++            continue;
++
++        std::string dirname =
++            dir_entry.path().filename().string();
++
++        std::transform(
++            dirname.begin(), dirname.end(),
++            dirname.begin(),
++            [](unsigned char c) {
++                return static_cast<char>(std::tolower(c));
++            });
++
++        if (dirname != "bgm")
++            continue;
++
++        std::error_code file_ec;
++
++        for (const auto& file_entry :
++             fs::directory_iterator(dir_entry.path(), file_ec)) {
++            if (file_ec)
++                break;
++
++            if (!file_entry.is_regular_file(file_ec))
++                continue;
++
++            const fs::path path = file_entry.path();
++
++            std::string ext = path.extension().string();
++
++            std::transform(
++                ext.begin(), ext.end(), ext.begin(),
++                [](unsigned char c) {
++                    return static_cast<char>(std::tolower(c));
++                });
++
++            if (ext != ".mp3" &&
++                ext != ".ogg" &&
++                ext != ".wav")
++                continue;
++
++            std::string stem = path.stem().string();
++
++            std::transform(
++                stem.begin(), stem.end(), stem.begin(),
++                [](unsigned char c) {
++                    return static_cast<char>(std::tolower(c));
++                });
++
++            if (stem.rfind("track", 0) != 0)
++                continue;
++
++            std::string number = stem.substr(5);
++
++            if (number.empty() ||
++                !std::all_of(
++                    number.begin(), number.end(),
++                    [](unsigned char c) {
++                        return std::isdigit(c) != 0;
++                    }))
++                continue;
++
++            int track = 0;
++
++            for (char c : number) {
++                track = track * 10 + (c - '0');
++
++                if (track > 99)
++                    break;
++            }
++
++            if (track < 1 || track > 99)
++                continue;
++
++            tracks.emplace(
++                track,
++                path.string());
++        }
++    }
++
++    return tracks;
++}
++#endif
++
++
++// Resolve game-specific relative paths without changing the process CWD.
++static std::string resolve_game_path(const std::string& path)
++{
++	if (path.empty())
++		return path;
++
++	// Preserve Unix absolute paths and Windows drive/UNC paths.
++	if (path[0] == '/' || path[0] == '\\' ||
++	    (path.size() >= 2 && path[1] == ':'))
++		return path;
++
++	return FILEIO::get_gamedir() + "/" + path;
++}
++
++
+ // Plays a single BGM file (MP3, OGG, or WAV, chosen by file extension),
+ // decoding on demand and mixing into the audio callback's output buffer.
+ class Music {
+@@ -140,6 +267,7 @@ std::unique_ptr<Music> music;
+ std::unique_ptr<MakoYmfm> fm;
+ std::unique_ptr<MAKOMidi> midi;
+ std::unique_ptr<AldMidi> ald_midi;
++std::unique_ptr<SimpleMidi> simple_midi;
+ 
+ bool use_ald_midi(const GameId& id) {
+ 	return id.is(GameId::RANCE2_HINT) || id.is(GameId::RANCE3_HINT) ||
+@@ -190,6 +318,7 @@ void audio_callback(void*, Uint8* stream, int len)
+ 		SDL_MixAudioFormat(stream, reinterpret_cast<Uint8*>(tmp), AUDIO_S16SYS, frames * 4, SDL_MIX_MAXVOLUME);
+ 		SDL_stack_free(tmp);
+ 	}
++	if (simple_midi) simple_midi->render(reinterpret_cast<int16_t*>(stream), len / 4);
+ 	if (music)
+ 		music->mix(stream, len);
+ 	if (pcm_stream)
+@@ -206,6 +335,21 @@ void post_mix(void*, Uint8* stream, int len)
+ 
+ } // namespace
+ 
++static void mako_lock_audio() { audio_lock(); }
++
++static void mako_unlock_audio() { audio_unlock(); }
++
++#ifdef SYSTEM3_LIBRETRO
++void MAKO::render_audio(int16_t* buffer, int frames)
++{
++    if (!buffer || frames <= 0)
++        return;
++
++    audio_callback(nullptr, reinterpret_cast<Uint8*>(buffer),
++                   frames * 2 * sizeof(int16_t));
++}
++#endif
++
+ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	use_fm(config.use_fm || game_id.is(GameId::TOUSHIN_HINT)),
+ 	current_music(0),
+@@ -231,6 +375,40 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	for (int i = 1; i <= 99; i++)
+ 		cd_track[i] = 0;
+ 
++#ifdef SYSTEM3_LIBRETRO
++	// Use automatic BGM discovery only when no playlist was specified.
++	if (config.playlist.empty()) {
++		const auto bgm_files = discover_bgm_files();
++
++		if (!bgm_files.empty()) {
++			// Playlist index 0 represents CD track 1 (data track).
++			// CD track 2 is playlist index 1.
++			playlist.resize(100, nullptr);
++
++			for (const auto& entry : bgm_files) {
++				const int cd_number = entry.first;
++				const std::string& filename = entry.second;
++
++				if (cd_number < 2 || cd_number > 99)
++					continue;
++
++				char* owned_path = strdup(filename.c_str());
++
++				if (!owned_path)
++					continue;
++
++				playlist[cd_number - 1] = owned_path;
++			}
++
++		}
++	}
++
++	SDL_zero(g_device_spec);
++	g_device_spec.freq = SAMPLE_RATE;
++	g_device_spec.format = AUDIO_S16SYS;
++	g_device_spec.channels = 2;
++	g_device = 1; // Libretro supplies the audio device.
++#else
+ 	SDL_InitSubSystem(SDL_INIT_AUDIO);
+ 	SDL_AudioSpec want;
+ 	SDL_zero(want);
+@@ -253,6 +431,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	} else if (!mixer.active()) {
+ 		SDL_PauseAudioDevice(g_device, 0);
+ 	}
++#endif
+ 
+ 	midi = std::make_unique<MAKOMidi>(config.midi_device);
+ 	if (!midi->is_available())
+@@ -263,19 +442,28 @@ MAKO::~MAKO()
+ {
+ 	stop_music();
+ 	stop_pcm();
++
++#ifdef SYSTEM3_LIBRETRO
++	// Both load_playlist() and automatic BGM discovery use strdup().
++	// Release the owned strings when the Libretro engine is destroyed.
++	for (const char* entry : playlist)
++		free(const_cast<char*>(entry));
++	playlist.clear();
++#endif
+ 	midi.reset();
+ 
+-	if (mixer.active())
+-		mixer.close();
+-	else if (g_device)
+-		SDL_CloseAudioDevice(g_device);
+-	g_device = 0;
++	#ifndef SYSTEM3_LIBRETRO
++	if (mixer.active()) mixer.close();
++	else if (g_device) SDL_CloseAudioDevice(g_device);
+ 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
++#endif
++	g_device = 0;
+ }
+ 
+ bool MAKO::load_playlist(const char* path)
+ {
+-	FILE* fp = fopen(path, "r");
++	std::string playlist_path = resolve_game_path(path);
++	FILE* fp = fopen(playlist_path.c_str(), "r");
+ 	if (!fp) {
+ 		WARNING("Cannot open %s", path);
+ 		return false;
+@@ -329,7 +517,7 @@ void MAKO::play_music(int page)
+ 		auto data = read_ald_midi(page);
+ 		if (!data.empty()) {
+ 			auto m = std::make_unique<AldMidi>();
+-			if (m->open(std::move(data), g_device_spec.freq, next_loop)) {
++			if (m->open(data, g_device_spec.freq, next_loop)) {
+ 				audio_lock();
+ 				ald_midi = std::move(m);
+ 				audio_unlock();
+@@ -337,12 +525,21 @@ void MAKO::play_music(int page)
+ 				next_loop = 0;
+ 				return;
+ 			}
+-			WARNING("Cannot initialize FluidSynth; using FM");
++			auto fallback = std::make_unique<SimpleMidi>();
++			if (fallback->open(data, g_device_spec.freq, next_loop)) {
++				audio_lock();
++				simple_midi = std::move(fallback);
++				audio_unlock();
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++			WARNING("Cannot initialize MIDI playback; using FM");
+ 		}
+ 	}
+ 
+ 	if (!use_ald_midi(game_id)) {
+-		const std::string mp3_path = find_bgm_mp3(page);
++		const std::string mp3_path = resolve_game_path(find_bgm_mp3(page));
+ 		if (g_device && !mp3_path.empty()) {
+ 			auto m = std::make_unique<Music>(mp3_path, next_loop, g_device_spec);
+ 			if (m->is_open()) {
+@@ -357,15 +554,18 @@ void MAKO::play_music(int page)
+ 	}
+ 
+ 	size_t track = page > 0 && page < 100 ? cd_track[page] : 0;
++#ifdef SYSTEM3_LIBRETRO
++	if (game_id.is(GameId::RANCE2_HINT)) track = rance2_hint_bgm_track(page);
++	if (game_id.is(GameId::RANCE3_HINT) && page == 1) track = 1;
++#endif
+ 	if (!use_ald_midi(game_id) && track && is_cd_available()) {
+ 		if (track >= playlist.size() || !playlist[track])
+ 			return;
+-		const char* file = playlist[track];
++		std::string file = resolve_game_path(playlist[track]);
+ #ifdef __ANDROID__
+-		// dr_mp3/stb_vorbis open the file via fopen, which requires an absolute
+-		// path on Android.
++		// Keep the existing Android absolute-path requirement.
+ 		char abspath[PATH_MAX];
+-		if (!realpath(file, abspath))
++		if (!realpath(file.c_str(), abspath))
+ 			return;
+ 		file = abspath;
+ #endif
+@@ -394,9 +594,10 @@ void MAKO::play_music(int page)
+ void MAKO::stop_music()
+ {
+ 	if (mixer.active()) mixer.stop();
+-	if (music || fm || ald_midi) {
++	if (music || fm || ald_midi || simple_midi) {
+ 		audio_lock();
+ 		std::unique_ptr<AldMidi> old_ald = std::move(ald_midi);
++		std::unique_ptr<SimpleMidi> old_simple = std::move(simple_midi);
+ 		std::unique_ptr<Music> old_music = std::move(music);
+ 		std::unique_ptr<MakoYmfm> old_fm = std::move(fm);
+ 		audio_unlock();
+@@ -411,6 +612,7 @@ bool MAKO::check_music()
+ {
+ 	if (mixer.active() && mixer.has_music()) return mixer.playing();
+ 	audio_lock();
++	if (simple_midi) { bool playing = !simple_midi->has_looped(); audio_unlock(); return playing; }
+ 	if (ald_midi) {
+ 		bool playing = !ald_midi->has_looped();
+ 		audio_unlock();
+@@ -494,6 +696,7 @@ void MAKO::get_mark(int* mark, int* loop)
+ {
+ 	if (mixer.active() && mixer.has_music()) { *mark = 0; *loop = mixer.playing() ? 0 : 1; return; }
+ 	audio_lock();
++	if (simple_midi) { *mark = 0; *loop = simple_midi->has_looped() ? 1 : 0; audio_unlock(); return; }
+ 	if (ald_midi) {
+ 		*mark = 0;
+ 		*loop = ald_midi->has_looped() ? 1 : 0;
+diff --git a/src/generic/nact_generic.cpp b/src/generic/nact_generic.cpp
+index ac6d704cdb2cd2fb9f34b51f59745c2d5d9013d6..0f1cee48fa553848bd04ddb0ddf1d082248bd73b 100644
+--- a/src/generic/nact_generic.cpp
++++ b/src/generic/nact_generic.cpp
+@@ -8,6 +8,9 @@ void NACT::text_dialog()
+ 
+ void NACT::platform_initialize()
+ {
++#ifdef SYSTEM3_LIBRETRO
++	mouse_move_enabled = false;
++#endif
+ }
+ 
+ void NACT::platform_finalize()
+diff --git a/src/libretro/libretro.cpp b/src/libretro/libretro.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..12a954ac5715f4ab428d81327b9242915e1ca0b8
+--- /dev/null
++++ b/src/libretro/libretro.cpp
+@@ -0,0 +1,317 @@
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <cstdio>
++
++#include "fileio.h"
++#include "sdl_compat.h"
++
++#include "libretro.h"
++#include "libretro_engine.h"
++#include "libretro_input.h"
++#include "libretro_video.h"
++#include "mako.h"
++
++namespace {
++
++retro_environment_t environ_cb = nullptr;
++retro_video_refresh_t video_cb = nullptr;
++retro_audio_sample_t audio_cb = nullptr;
++retro_audio_sample_batch_t audio_batch_cb = nullptr;
++retro_input_poll_t input_poll_cb = nullptr;
++retro_input_state_t input_state_cb = nullptr;
++
++constexpr unsigned VIDEO_WIDTH = 640;
++constexpr unsigned VIDEO_HEIGHT = 400;
++constexpr unsigned VIDEO_MAX_WIDTH = 640;
++constexpr unsigned VIDEO_MAX_HEIGHT = 424;
++constexpr double VIDEO_FPS = 60.0;
++constexpr double AUDIO_RATE = 44100.0;
++
++} // namespace
++
++extern "C" {
++
++unsigned retro_api_version(void)
++{
++    return RETRO_API_VERSION;
++}
++
++void retro_set_environment(retro_environment_t cb)
++{
++    environ_cb = cb;
++}
++
++void retro_set_video_refresh(retro_video_refresh_t cb)
++{
++    video_cb = cb;
++}
++
++void retro_set_audio_sample(retro_audio_sample_t cb)
++{
++    audio_cb = cb;
++}
++
++void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
++{
++    audio_batch_cb = cb;
++}
++
++void retro_set_input_poll(retro_input_poll_t cb)
++{
++    input_poll_cb = cb;
++}
++
++void retro_set_input_state(retro_input_state_t cb)
++{
++    input_state_cb = cb;
++}
++
++void retro_get_system_info(struct retro_system_info* info)
++{
++    if (!info)
++        return;
++
++    std::memset(info, 0, sizeof(*info));
++    info->library_name = "System3";
++    info->library_version = "1.8.0-Libretro-DEV";
++    info->valid_extensions = "dat|DAT|sy3|SY3";
++    info->need_fullpath = true;
++    info->block_extract = false;
++}
++
++void retro_get_system_av_info(struct retro_system_av_info* info)
++{
++    if (!info)
++        return;
++
++    std::memset(info, 0, sizeof(*info));
++    info->geometry.base_width = VIDEO_WIDTH;
++    info->geometry.base_height = VIDEO_HEIGHT;
++    info->geometry.max_width = VIDEO_MAX_WIDTH;
++    info->geometry.max_height = VIDEO_MAX_HEIGHT;
++    info->geometry.aspect_ratio = 0.0f;
++    info->timing.fps = VIDEO_FPS;
++    info->timing.sample_rate = AUDIO_RATE;
++}
++
++void retro_init(void)
++{
++    system3_libretro_reset_input();
++}
++
++void retro_deinit(void)
++{
++    system3_libretro_reset_input();
++}
++
++void retro_reset(void)
++{
++    // TODO: Reset the System3 engine after integration.
++}
++
++bool retro_load_game(const struct retro_game_info* info)
++{
++    if (!info || !info->path || !info->path[0])
++        return false;
++
++    const std::filesystem::path game_path(info->path);
++    const std::filesystem::path game_dir = game_path.parent_path();
++
++    if (game_dir.empty())
++        return false;
++
++    // SY3 is a game-local launcher, not a scenario archive.
++    // Preserve the original DAT launch behavior.
++    if (game_path.extension() == ".sy3" ||
++        game_path.extension() == ".SY3")
++    {
++        std::error_code ec;
++
++        if (!std::filesystem::is_regular_file(game_path, ec))
++            return false;
++
++        // Recognized scenario archives used by supported games.
++        const char* candidates[] = {
++            "ADISK.DAT",
++            "GDISK.DAT",
++            "AGAME.DAT",
++            "ADISK.PAT"
++        };
++
++        bool found = false;
++
++        for (const char* name : candidates) {
++            ec.clear();
++
++            if (std::filesystem::is_regular_file(
++                    game_dir / name, ec)) {
++                found = true;
++                break;
++            }
++        }
++
++        if (!found)
++            return false;
++    }
++
++    FILEIO::set_gamedir(game_dir.string());
++
++    // Store System3 save files beside the loaded game data.
++    // Game-local storage prevents ASLEEP_*.DAT collisions.
++    const std::string save_dir = game_dir.string();
++
++    enum retro_pixel_format pixel_format =
++        RETRO_PIXEL_FORMAT_XRGB8888;
++
++    if (!environ_cb ||
++        !environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
++                    &pixel_format))
++    {
++        return false;
++    }
++
++    FILEIO::set_savedir(save_dir);
++
++    const char* system_dir = nullptr;
++    if (!environ_cb(
++            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
++            &system_dir) ||
++        !system_dir || !system_dir[0])
++    {
++        return false;
++    }
++
++    const std::filesystem::path resource_dir =
++        std::filesystem::path(system_dir) / "system3";
++
++    set_resource_directory(resource_dir.string());
++
++    system3_libretro_reset_input();
++
++    // Initialize SDL and create the System3 game coroutine.
++    // Game execution will be connected to retro_run() separately.
++    return system3_libretro_engine::initialize(
++        game_dir.string(),
++        save_dir,
++        system_dir
++    );
++}
++
++void retro_unload_game(void)
++{
++    system3_libretro_engine::shutdown();
++    system3_libretro_reset_input();
++}
++
++void retro_run(void)
++{
++    if (input_poll_cb)
++        input_poll_cb();
++
++    const uint8_t key_state = system3_libretro_poll_joypad(input_state_cb);
++    system3_libretro_set_input(key_state);
++    system3_libretro_poll_mouse(input_state_cb);
++
++    system3_libretro_engine::run_frame();
++
++    if (video_cb) {
++        const void* frame_pixels =
++            system3_libretro_video::pixels();
++
++        if (frame_pixels) {
++            video_cb(
++                frame_pixels,
++                system3_libretro_video::width(),
++                system3_libretro_video::height(),
++                system3_libretro_video::pitch()
++            );
++        }
++    }
++
++    // Generate 44.1 kHz stereo audio for one 60 Hz video frame.
++    constexpr int AUDIO_FRAMES = 735;
++    int16_t audio_buffer[AUDIO_FRAMES * 2] = {};
++
++    if (system3_libretro_engine::is_running()) {
++        MAKO::render_audio(audio_buffer, AUDIO_FRAMES);
++    }
++
++    if (audio_batch_cb) {
++        audio_batch_cb(audio_buffer, AUDIO_FRAMES);
++    } else if (audio_cb) {
++        for (int i = 0; i < AUDIO_FRAMES; ++i) {
++            audio_cb(audio_buffer[i * 2], audio_buffer[i * 2 + 1]);
++        }
++    }
++}
++
++size_t retro_serialize_size(void)
++{
++    return 0;
++}
++
++bool retro_serialize(void* data, size_t size)
++{
++    (void)data;
++    (void)size;
++    return false;
++}
++
++bool retro_unserialize(const void* data, size_t size)
++{
++    (void)data;
++    (void)size;
++    return false;
++}
++
++void retro_cheat_reset(void)
++{
++    // Cheat support is not implemented.
++}
++
++void retro_cheat_set(unsigned index, bool enabled, const char* code)
++{
++    (void)index;
++    (void)enabled;
++    (void)code;
++    // Cheat support is not implemented.
++}
++
++void* retro_get_memory_data(unsigned id)
++{
++    (void)id;
++    return nullptr;
++}
++
++size_t retro_get_memory_size(unsigned id)
++{
++    (void)id;
++    return 0;
++}
++
++unsigned retro_get_region(void)
++{
++    return RETRO_REGION_NTSC;
++}
++
++void retro_set_controller_port_device(unsigned port, unsigned device)
++{
++    (void)port;
++    (void)device;
++    // TODO: Handle RetroArch controller device selection.
++}
++
++bool retro_load_game_special(unsigned game_type,
++                             const struct retro_game_info* info,
++                             size_t num_info)
++{
++    (void)game_type;
++    (void)info;
++    (void)num_info;
++    // Libretro subsystems are not supported.
++    return false;
++}
++
++} // extern "C"
+diff --git a/src/libretro/libretro_engine.cpp b/src/libretro/libretro_engine.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c260394b98ec49257a17fab0f951f1549650ff0e
+--- /dev/null
++++ b/src/libretro/libretro_engine.cpp
+@@ -0,0 +1,274 @@
++#include "libretro_engine.h"
++#include "config.h"
++#include "game_id.h"
++#include "fileio.h"
++#include "nact.h"
++#include "texthook.h"
++
++#include <SDL.h>
++#include <memory>
++#include <string>
++
++#include "libco.h"
++#include "libretro_time.h"
++#include "libretro_video.h"
++
++namespace {
++
++constexpr unsigned VIDEO_WIDTH = 640;
++constexpr unsigned VIDEO_HEIGHT = 400;
++
++cothread_t host_thread = nullptr;
++cothread_t game_thread = nullptr;
++
++std::unique_ptr<Config> game_config;
++std::unique_ptr<GameId> game_id;
++
++bool initialized = false;
++bool running = false;
++
++// Game coroutine lifecycle state.
++// These flags are accessed only from the Libretro host thread
++// and its cooperatively scheduled Libco game coroutine.
++bool game_started = false;
++bool game_finished = false;
++bool shutdown_requested = false;
++bool game_failed = false;
++
++// SDL custom-event identifier normally defined by sdlmain.cpp.
++// Libretro does not link sdlmain.cpp.
++} // namespace
++
++std::unique_ptr<NACT> g_nact;
++
++uint32_t sdl_custom_event_type = 0;
++
++namespace {
++
++// Called only from the game coroutine after NACT execution has ended.
++// The host must not delete the game coroutine until game_finished is true.
++[[noreturn]] void finish_game_coroutine()
++{
++    g_nact.reset();
++
++    running = false;
++    game_finished = true;
++
++    // The Libco entry function must never return.
++    // The host will release the completed coroutine.
++    for (;;) {
++        co_switch(host_thread);
++    }
++}
++
++// Libco game entry point. This function must never return.
++// Config and GameId are owned by the host and outlive g_nact.
++void game_coroutine_entry()
++{
++    try {
++        if (!shutdown_requested && game_config && game_id) {
++            g_nact.reset(NACT::create(*game_config, *game_id));
++
++            if (g_nact && !shutdown_requested) {
++                running = true;
++                g_nact->mainloop();
++            }
++        }
++    }
++    catch (...) {
++        game_failed = true;
++    }
++
++    finish_game_coroutine();
++}
++
++} // namespace
++
++namespace system3_libretro_engine {
++
++static std::string system_dir;
++const std::string& get_system_directory() { return system_dir; }
++
++bool initialize(
++    const std::string& game_directory,
++    const std::string& save_directory,
++    const std::string& system_directory)
++{
++    if (initialized)
++        return false;
++
++    if (game_directory.empty() || save_directory.empty())
++        return false;
++
++    system_dir = system_directory;
++    host_thread = co_active();
++
++    if (!host_thread)
++        return false;
++
++    try {
++        FILEIO::set_gamedir(game_directory);
++        FILEIO::set_savedir(save_directory);
++
++        char program_name[] = "system3_libretro";
++        char* argv[] = {program_name, nullptr};
++
++        auto config = std::make_unique<Config>(1, argv);
++
++        // Use the game-local save directory supplied by Libretro.
++        config->save_dir = save_directory;
++
++        auto detected_game = std::make_unique<GameId>(*config);
++
++        game_config = std::move(config);
++        game_id = std::move(detected_game);
++    }
++    catch (...) {
++        game_id.reset();
++        game_config.reset();
++        host_thread = nullptr;
++        return false;
++    }
++
++    if (!system3_libretro_video::initialize(
++            VIDEO_WIDTH, VIDEO_HEIGHT)) {
++        game_id.reset();
++        game_config.reset();
++        host_thread = nullptr;
++        return false;
++    }
++
++    system3_libretro_reset_time();
++    system3_libretro_set_threads(host_thread, nullptr);
++
++    game_thread = nullptr;
++    running = false;
++    game_started = false;
++    game_finished = false;
++    shutdown_requested = false;
++    game_failed = false;
++
++    // Create the game coroutine without starting NACT yet.
++    // Its entry point runs on the first retro_run() frame.
++    constexpr unsigned GAME_STACK_SIZE = 1024 * 1024;
++    game_thread = co_create(GAME_STACK_SIZE, game_coroutine_entry);
++
++    if (!game_thread) {
++        system3_libretro_set_threads(nullptr, nullptr);
++        system3_libretro_reset_time();
++        system3_libretro_video::shutdown();
++        game_id.reset();
++        game_config.reset();
++        host_thread = nullptr;
++        return false;
++    }
++
++    system3_libretro_set_threads(host_thread, game_thread);
++
++    // Apply the game's TextHook configuration only after successful
++    // initialization, matching the standalone engine.
++    texthook_set_mode(game_config->texthook_mode);
++    texthook_set_suppression_list(
++        game_config->texthook_suppressions.c_str());
++
++    initialized = true;
++    return true;
++}
++
++void run_frame()
++{
++    if (!initialized)
++        return;
++
++    system3_libretro_advance_frame();
++
++    if (!game_thread || game_finished)
++        return;
++
++    // Start the newly created game coroutine exactly once.
++    if (!game_started) {
++        if (shutdown_requested)
++            return;
++
++        game_started = true;
++        system3_libretro_resume_game();
++        return;
++    }
++
++    // Resume a started coroutine, including during NACT initialization.
++    // The virtual-time scheduler determines when it is ready.
++    system3_libretro_resume_game();
++}
++
++void shutdown()
++{
++    shutdown_requested = true;
++
++    // An unstarted coroutine has no active game stack frames.
++    // It can be released without entering its entry function.
++    if (game_thread && !game_started) {
++        system3_libretro_set_threads(nullptr, nullptr);
++        co_delete(game_thread);
++        game_thread = nullptr;
++    }
++
++    // Request graceful termination while the NACT object is valid.
++    if (game_thread && game_started && !game_finished) {
++        if (g_nact) {
++            g_nact->quit(0);
++        }
++
++        // Allow NACT to unwind through multiple cooperative yields.
++        // Each resume must return to the host before the next attempt.
++        constexpr unsigned MAX_SHUTDOWN_RESUMES = 64;
++
++        for (unsigned attempt = 0;
++             attempt < MAX_SHUTDOWN_RESUMES && !game_finished;
++             ++attempt) {
++            // Keep virtual timers progressing during shutdown.
++            system3_libretro_advance_shutdown_time();
++            system3_libretro_resume_game_for_shutdown();
++        }
++
++        // Never release a coroutine with live C++ stack frames.
++        if (!game_finished) {
++            return;
++        }
++    }
++
++    // A completed coroutine has already destroyed g_nact.
++    if (game_thread && game_finished) {
++        system3_libretro_set_threads(nullptr, nullptr);
++        co_delete(game_thread);
++        game_thread = nullptr;
++    }
++
++    system3_libretro_set_threads(nullptr, nullptr);
++    system3_libretro_reset_time();
++
++    // Reset TextHook only after the game coroutine has finished.
++    texthook_set_mode(TexthookMode::NONE);
++    texthook_set_suppression_list("");
++
++    // GameId may reference strings owned by Config.
++    game_id.reset();
++    game_config.reset();
++
++    if (initialized)
++        system3_libretro_video::shutdown();
++
++    host_thread = nullptr;
++    running = false;
++    game_started = false;
++    game_finished = false;
++    shutdown_requested = false;
++    game_failed = false;
++    initialized = false;
++}
++
++bool is_running()
++{
++    return initialized && running;
++}
++
++} // namespace system3_libretro_engine
+diff --git a/src/libretro/libretro_engine.h b/src/libretro/libretro_engine.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..48b7525d4d6efa0da8866a34a6132dd6a61e90cc
+--- /dev/null
++++ b/src/libretro/libretro_engine.h
+@@ -0,0 +1,31 @@
++#ifndef SYSTEM3_LIBRETRO_ENGINE_H
++#define SYSTEM3_LIBRETRO_ENGINE_H
++
++#include <string>
++
++namespace system3_libretro_engine {
++
++// Initialize the game engine and its Libco execution context.
++// The game directory must already be validated by retro_load_game().
++bool initialize(
++    const std::string& game_directory,
++    const std::string& save_directory,
++    const std::string& system_directory
++);
++
++const std::string& get_system_directory();
++
++// Advance the engine using the Libretro frame scheduler.
++// This function must return control to the frontend.
++void run_frame();
++
++// Release engine resources and the game coroutine.
++// The game coroutine must not be active during shutdown.
++void shutdown();
++
++// Return true while the game engine is running.
++bool is_running();
++
++} // namespace system3_libretro_engine
++
++#endif // SYSTEM3_LIBRETRO_ENGINE_H
+diff --git a/src/libretro/libretro_error.cpp b/src/libretro/libretro_error.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0b90482dddbd2cac204f619ff5742988858935a
+--- /dev/null
++++ b/src/libretro/libretro_error.cpp
+@@ -0,0 +1,35 @@
++#include <cstdarg>
++#include <cstdio>
++#include <stdexcept>
++
++#include <SDL.h>
++
++#include "common.h"
++
++[[noreturn]] void sys_error(const char* format, ...)
++{
++    char buf[512];
++
++    va_list args;
++    va_start(args, format);
++    std::vsnprintf(buf, sizeof(buf), format, args);
++    va_end(args);
++
++    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
++                 "System3 fatal error: %s", buf);
++
++    // The Libco game entry point must catch this exception.
++    throw std::runtime_error(buf);
++}
++
++void sys_warning(const char* format, ...)
++{
++    char buf[1024];
++
++    va_list args;
++    va_start(args, format);
++    std::vsnprintf(buf, sizeof(buf), format, args);
++    va_end(args);
++
++    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", buf);
++}
+diff --git a/src/libretro/libretro_input.cpp b/src/libretro/libretro_input.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef1ef21211d1162f55e9c45787c0ab8b359a09e5
+--- /dev/null
++++ b/src/libretro/libretro_input.cpp
+@@ -0,0 +1,154 @@
++#include "libretro_input.h"
++#include <algorithm>
++
++namespace {
++
++uint8_t current_key_state = 0;
++
++struct MouseState {
++    int width = 640;
++    int height = 400;
++    int x = 320;
++    int y = 200;
++    uint8_t buttons = 0;
++    int wheel = 0;
++    bool active = false;
++};
++
++MouseState mouse;
++
++int clamp_mouse_coordinate(int64_t value, int extent)
++{
++    return static_cast<int>(
++        std::clamp<int64_t>(value, 0, extent - 1)
++    );
++}
++
++} // namespace
++
++uint8_t system3_libretro_poll_joypad(retro_input_state_t input_state)
++{
++    if (!input_state)
++        return 0;
++
++    uint8_t key = 0;
++
++    const auto pressed = [input_state](unsigned id) {
++        return input_state(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
++    };
++
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_UP))    key |= 0x01;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_DOWN))  key |= 0x02;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_LEFT))  key |= 0x04;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_RIGHT)) key |= 0x08;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_B))     key |= 0x20;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_A))     key |= 0x10;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_Y))     key |= 0x40;
++    if (pressed(RETRO_DEVICE_ID_JOYPAD_X))     key |= 0x80;
++
++    return key;
++}
++
++void system3_libretro_set_input(uint8_t key_state)
++{
++    current_key_state = key_state;
++}
++
++uint8_t system3_libretro_get_key()
++{
++    return current_key_state;
++}
++
++void system3_libretro_reset_input()
++{
++    current_key_state = 0;
++    mouse = MouseState{};
++}
++
++void system3_libretro_poll_mouse(retro_input_state_t input_state)
++{
++    mouse.buttons = 0;
++
++    if (!input_state)
++        return;
++
++    const auto read = [input_state](unsigned id) {
++        return input_state(0, RETRO_DEVICE_MOUSE, 0, id);
++    };
++
++    const int dx = read(RETRO_DEVICE_ID_MOUSE_X);
++    const int dy = read(RETRO_DEVICE_ID_MOUSE_Y);
++
++    mouse.x = clamp_mouse_coordinate(
++        static_cast<int64_t>(mouse.x) + dx,
++        mouse.width
++    );
++
++    mouse.y = clamp_mouse_coordinate(
++        static_cast<int64_t>(mouse.y) + dy,
++        mouse.height
++    );
++
++    if (read(RETRO_DEVICE_ID_MOUSE_LEFT))
++        mouse.buttons |= 0x10;
++
++    if (read(RETRO_DEVICE_ID_MOUSE_RIGHT))
++        mouse.buttons |= 0x20;
++
++    const int wheel_delta =
++        (read(RETRO_DEVICE_ID_MOUSE_WHEELUP) != 0) -
++        (read(RETRO_DEVICE_ID_MOUSE_WHEELDOWN) != 0);
++
++    mouse.wheel = std::clamp(
++        mouse.wheel + wheel_delta,
++        -32767,
++        32767
++    );
++
++    if (dx || dy || mouse.buttons || wheel_delta)
++        mouse.active = true;
++}
++
++void system3_libretro_set_mouse_bounds(int width, int height)
++{
++    if (width <= 0 || height <= 0)
++        return;
++
++    mouse.width = width;
++    mouse.height = height;
++
++    mouse.x = clamp_mouse_coordinate(mouse.x, width);
++    mouse.y = clamp_mouse_coordinate(mouse.y, height);
++}
++
++void system3_libretro_get_mouse_position(int* x, int* y)
++{
++    if (x)
++        *x = mouse.x;
++
++    if (y)
++        *y = mouse.y;
++}
++
++void system3_libretro_set_mouse_position(int x, int y)
++{
++    mouse.x = clamp_mouse_coordinate(x, mouse.width);
++    mouse.y = clamp_mouse_coordinate(y, mouse.height);
++}
++
++uint8_t system3_libretro_get_mouse_buttons()
++{
++    return mouse.buttons;
++}
++
++int system3_libretro_get_mouse_wheel()
++{
++    const int value = mouse.wheel;
++    mouse.wheel = 0;
++    return value;
++}
++
++bool system3_libretro_mouse_active()
++{
++    return mouse.active;
++}
+diff --git a/src/libretro/libretro_input.h b/src/libretro/libretro_input.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..00a2027daafe2c29c7747ad9de2bc7543b060c8b
+--- /dev/null
++++ b/src/libretro/libretro_input.h
+@@ -0,0 +1,28 @@
++#ifndef SYSTEM3_LIBRETRO_INPUT_H
++#define SYSTEM3_LIBRETRO_INPUT_H
++
++#include <cstdint>
++#include "libretro.h"
++
++// Convert RetroArch joypad state to System3 key bits.
++uint8_t system3_libretro_poll_joypad(retro_input_state_t input_state);
++
++// Called by the RetroArch host side once per frame.
++void system3_libretro_set_input(uint8_t key_state);
++
++// Called by the System3 game side.
++uint8_t system3_libretro_get_key();
++
++// Clear the stored input state.
++void system3_libretro_reset_input();
++
++// Virtual mouse state, independent of SDL mouse events.
++void system3_libretro_poll_mouse(retro_input_state_t input_state);
++void system3_libretro_set_mouse_bounds(int width, int height);
++void system3_libretro_get_mouse_position(int* x, int* y);
++void system3_libretro_set_mouse_position(int x, int y);
++uint8_t system3_libretro_get_mouse_buttons();
++int system3_libretro_get_mouse_wheel();
++bool system3_libretro_mouse_active();
++
++#endif // SYSTEM3_LIBRETRO_INPUT_H
+diff --git a/src/libretro/libretro_time.cpp b/src/libretro/libretro_time.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfae6cf6b7ae530793d11b612812ef57745ca37c
+--- /dev/null
++++ b/src/libretro/libretro_time.cpp
+@@ -0,0 +1,78 @@
++#include <cstdint>
++#include "libco.h"
++#include "common.h"
++
++namespace {
++
++cothread_t host_thread = nullptr;
++cothread_t game_thread = nullptr;
++
++uint64_t frame_count = 0;
++uint64_t virtual_time_us = 0;
++uint64_t wake_time_us = 0;
++
++}
++
++uint32_t system3_get_ticks()
++{
++    return static_cast<uint32_t>(virtual_time_us / 1000);
++}
++
++void system3_sleep(int ms)
++{
++    if (ms < 0)
++        ms = 0;
++
++    wake_time_us = virtual_time_us + uint64_t(ms) * 1000;
++
++    if (host_thread && game_thread &&
++        co_active() == game_thread) {
++        co_switch(host_thread);
++    }
++}
++
++void system3_libretro_set_threads(cothread_t host, cothread_t game)
++{
++    host_thread = host;
++    game_thread = game;
++}
++
++void system3_libretro_reset_time()
++{
++    frame_count = 0;
++    virtual_time_us = 0;
++    wake_time_us = 0;
++}
++
++void system3_libretro_advance_frame()
++{
++    ++frame_count;
++    virtual_time_us = frame_count * 1000000ULL / 60;
++}
++
++// Advance virtual time during cooperative shutdown.
++// This function does not switch coroutine contexts.
++void system3_libretro_advance_shutdown_time()
++{
++    ++frame_count;
++    virtual_time_us = frame_count * 1000000ULL / 60;
++}
++
++bool system3_libretro_game_ready()
++{
++    return virtual_time_us >= wake_time_us;
++}
++
++void system3_libretro_resume_game()
++{
++    if (game_thread && system3_libretro_game_ready())
++        co_switch(game_thread);
++}
++
++// Shutdown-only resume. The host must ensure that the game coroutine
++// has started and has not reached its final suspended state.
++void system3_libretro_resume_game_for_shutdown()
++{
++    if (host_thread && game_thread && co_active() == host_thread)
++        co_switch(game_thread);
++}
+diff --git a/src/libretro/libretro_time.h b/src/libretro/libretro_time.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c364c1206374ecde8bee003b0731debc3d150436
+--- /dev/null
++++ b/src/libretro/libretro_time.h
+@@ -0,0 +1,28 @@
++#ifndef SYSTEM3_LIBRETRO_TIME_H
++#define SYSTEM3_LIBRETRO_TIME_H
++
++#include <cstdint>
++#include "libco.h"
++
++// Virtual time source used by the System3 game engine.
++uint32_t system3_get_ticks();
++void system3_sleep(int ms);
++
++// Register the frontend and game coroutine contexts.
++void system3_libretro_set_threads(cothread_t host, cothread_t game);
++
++// Reset and advance virtual frame time.
++void system3_libretro_reset_time();
++void system3_libretro_advance_frame();
++
++// Advance virtual time during cooperative shutdown.
++void system3_libretro_advance_shutdown_time();
++
++// Check whether the game coroutine is ready to resume.
++bool system3_libretro_game_ready();
++
++// Resume the game coroutine when its wake time has arrived.
++void system3_libretro_resume_game();
++void system3_libretro_resume_game_for_shutdown();
++
++#endif // SYSTEM3_LIBRETRO_TIME_H
+diff --git a/src/libretro/libretro_video.cpp b/src/libretro/libretro_video.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a579c833dc2f89179c5894eb3eff1c96e799da5
+--- /dev/null
++++ b/src/libretro/libretro_video.cpp
+@@ -0,0 +1,449 @@
++#include "libretro_video.h"
++#include "libretro_input.h"
++#include <vector>
++#include <cstring>
++#include <algorithm>
++#include <cmath>
++
++#include <SDL.h>
++#include <limits>
++
++// Experimental SDL2 internal lifecycle initialization.
++extern "C" void SDL_InitMainThread(void);
++
++SDL_Window* g_window = nullptr;
++SDL_Renderer* g_renderer = nullptr;
++
++namespace {
++
++SDL_Surface* output_surface = nullptr;
++unsigned output_width = 0;
++unsigned output_height = 0;
++
++// Cursor composition never modifies the SDL output surface.
++std::vector<uint32_t> cursor_frame;
++bool cursor_visible = true;
++
++// Game coordinates are independent of the output surface.
++int cursor_internal_width = 0;
++int cursor_internal_height = 0;
++
++struct CursorViewport {
++    int x;
++    int y;
++    int width;
++    int height;
++};
++
++bool map_cursor_to_output(
++    int& mouse_x,
++    int& mouse_y,
++    CursorViewport& viewport
++)
++{
++    if (!g_renderer || !output_surface)
++        return false;
++
++    const int ow = output_surface->w;
++    const int oh = output_surface->h;
++
++    if (ow <= 0 || oh <= 0)
++        return false;
++
++    int lw = 0;
++    int lh = 0;
++
++    SDL_RenderGetLogicalSize(g_renderer, &lw, &lh);
++
++    if (lw <= 0 || lh <= 0) {
++        lw = ow;
++        lh = oh;
++    }
++
++    const int iw = cursor_internal_width > 0
++        ? cursor_internal_width : ow;
++
++    const int ih = cursor_internal_height > 0
++        ? cursor_internal_height : oh;
++
++    float sx = 1.0f;
++    float sy = 1.0f;
++
++    SDL_RenderGetScale(g_renderer, &sx, &sy);
++
++    if (!std::isfinite(sx) ||
++        !std::isfinite(sy) ||
++        sx <= 0.0f || sy <= 0.0f)
++        return false;
++
++    viewport = {0, 0, ow, oh};
++
++    const float want_aspect =
++        static_cast<float>(lw) / lh;
++
++    const float real_aspect =
++        static_cast<float>(ow) / oh;
++
++    if (std::fabs(want_aspect - real_aspect) >= 0.0001f) {
++        if (want_aspect > real_aspect) {
++            const double h = std::floor(lh * sy);
++
++            if (h < 1 || h > oh)
++                return false;
++
++            viewport.height = static_cast<int>(h);
++            viewport.y = (oh - viewport.height) / 2;
++        } else {
++            const double w = std::floor(lw * sx);
++
++            if (w < 1 || w > ow)
++                return false;
++
++            viewport.width = static_cast<int>(w);
++            viewport.x = (ow - viewport.width) / 2;
++        }
++    }
++
++    mouse_x = std::clamp(mouse_x, 0, iw - 1);
++    mouse_y = std::clamp(mouse_y, 0, ih - 1);
++
++    const float lx =
++        static_cast<float>(mouse_x) * lw / iw;
++
++    const float ly =
++        static_cast<float>(mouse_y) * lh / ih;
++
++    const double ox =
++        viewport.x + static_cast<double>(lx) * sx;
++
++    const double oy =
++        viewport.y + static_cast<double>(ly) * sy;
++
++    mouse_x = static_cast<int>(std::clamp(
++        ox,
++        static_cast<double>(viewport.x),
++        static_cast<double>(
++            viewport.x + viewport.width - 1
++        )
++    ));
++
++    mouse_y = static_cast<int>(std::clamp(
++        oy,
++        static_cast<double>(viewport.y),
++        static_cast<double>(
++            viewport.y + viewport.height - 1
++        )
++    ));
++
++    return true;
++}
++
++constexpr unsigned CUSTOM_CURSOR_COUNT = 10;
++constexpr int CUSTOM_CURSOR_SIZE = 32;
++constexpr int CUSTOM_CURSOR_HOTSPOT = 2;
++
++struct CustomCursor {
++    uint8_t pattern[CUSTOM_CURSOR_SIZE][CUSTOM_CURSOR_SIZE] = {};
++    bool registered = false;
++};
++
++CustomCursor custom_cursors[CUSTOM_CURSOR_COUNT];
++unsigned selected_custom_cursor = 0;
++
++constexpr char cursor_shape[][13] = {
++    "B...........",
++    "BB..........",
++    "BWB.........",
++    "BWWB........",
++    "BWWWB.......",
++    "BWWWWB......",
++    "BWWWWWB.....",
++    "BWWWWWWB....",
++    "BWWWWWWWB...",
++    "BWWWWWWWWB..",
++    "BWWWWWWWWWB.",
++    "BWWWWWBBBBBB",
++    "BWWBWWB.....",
++    "BWB.BWWB....",
++    "BB..BWWB....",
++    "B....BWWB...",
++    ".....BWWB...",
++    "......BB....",
++};
++
++} // namespace
++
++namespace system3_libretro_video {
++
++void set_cursor_geometry(int width, int height)
++{
++    if (width <= 0 || height <= 0)
++        return;
++
++    cursor_internal_width = width;
++    cursor_internal_height = height;
++}
++
++void set_cursor_visible(bool visible)
++{
++    cursor_visible = visible;
++}
++
++bool register_custom_cursor(
++    unsigned index,
++    const uint8_t (&pattern)[32][32]
++)
++{
++    if (index == 0 || index > CUSTOM_CURSOR_COUNT)
++        return false;
++
++    // Validate the entire pattern before changing a slot.
++    for (int y = 0; y < CUSTOM_CURSOR_SIZE; ++y) {
++        for (int x = 0; x < CUSTOM_CURSOR_SIZE; ++x) {
++            if (pattern[y][x] > 2)
++                return false;
++        }
++    }
++
++    CustomCursor& cursor = custom_cursors[index - 1];
++
++    std::memcpy(
++        cursor.pattern,
++        pattern,
++        sizeof(cursor.pattern)
++    );
++
++    cursor.registered = true;
++    return true;
++}
++
++void select_custom_cursor(unsigned index)
++{
++    if (index >= 1 &&
++        index <= CUSTOM_CURSOR_COUNT &&
++        custom_cursors[index - 1].registered) {
++        selected_custom_cursor = index;
++    } else {
++        selected_custom_cursor = 0;
++    }
++}
++
++void reset_custom_cursors()
++{
++    selected_custom_cursor = 0;
++
++    for (auto& cursor : custom_cursors)
++        cursor = CustomCursor{};
++}
++
++bool initialize(unsigned width, unsigned height)
++{
++    if (output_surface || g_renderer)
++        return false;
++
++    if (width == 0 || height == 0 ||
++        width > static_cast<unsigned>(std::numeric_limits<int>::max()) ||
++        height > static_cast<unsigned>(std::numeric_limits<int>::max()))
++        return false;
++
++    SDL_InitMainThread();
++
++    if (SDL_Init(0) != 0) {
++        return false;
++    }
++
++    SDL_Surface* new_surface = SDL_CreateRGBSurfaceWithFormat(
++        0, static_cast<int>(width), static_cast<int>(height),
++        32, SDL_PIXELFORMAT_ARGB8888);
++
++    if (!new_surface) {
++        SDL_Quit();
++        return false;
++    }
++
++    SDL_Renderer* new_renderer = SDL_CreateSoftwareRenderer(new_surface);
++
++    if (!new_renderer) {
++        SDL_FreeSurface(new_surface);
++        SDL_Quit();
++        return false;
++    }
++
++    output_surface = new_surface;
++    g_renderer = new_renderer;
++    output_width = width;
++    output_height = height;
++
++    cursor_visible = true;
++    cursor_internal_width = 0;
++    cursor_internal_height = 0;
++    reset_custom_cursors();
++
++    return true;
++}
++
++void shutdown()
++{
++    if (g_renderer) {
++        SDL_DestroyRenderer(g_renderer);
++        g_renderer = nullptr;
++    }
++
++    if (output_surface) {
++        SDL_FreeSurface(output_surface);
++        output_surface = nullptr;
++    }
++
++    output_width = 0;
++    output_height = 0;
++    std::vector<uint32_t>().swap(cursor_frame);
++    cursor_visible = true;
++    cursor_internal_width = 0;
++    cursor_internal_height = 0;
++    reset_custom_cursors();
++
++    SDL_Quit();
++}
++
++SDL_Surface* surface()
++{
++    return output_surface;
++}
++
++unsigned width()
++{
++    return output_width;
++}
++
++unsigned height()
++{
++    return output_height;
++}
++
++const void* pixels()
++{
++    if (!output_surface)
++        return nullptr;
++
++    if (!cursor_visible ||
++        !system3_libretro_mouse_active())
++        return output_surface->pixels;
++
++    const size_t row_bytes =
++        static_cast<size_t>(output_surface->pitch);
++
++    if (row_bytes % sizeof(uint32_t) != 0)
++        return output_surface->pixels;
++
++    const size_t stride = row_bytes / sizeof(uint32_t);
++
++    if (stride < output_width || output_height == 0 ||
++        stride > std::numeric_limits<size_t>::max() / output_height)
++        return output_surface->pixels;
++
++    const size_t pixel_count = stride * output_height;
++
++    if (pixel_count > cursor_frame.max_size())
++        return output_surface->pixels;
++
++    cursor_frame.resize(pixel_count);
++
++    if (SDL_MUSTLOCK(output_surface)) {
++        if (SDL_LockSurface(output_surface) != 0)
++            return output_surface->pixels;
++
++        std::memcpy(
++            cursor_frame.data(),
++            output_surface->pixels,
++            pixel_count * sizeof(uint32_t)
++        );
++
++        SDL_UnlockSurface(output_surface);
++    } else {
++        std::memcpy(
++            cursor_frame.data(),
++            output_surface->pixels,
++            pixel_count * sizeof(uint32_t)
++        );
++    }
++
++    int mouse_x = 0;
++    int mouse_y = 0;
++
++    system3_libretro_get_mouse_position(&mouse_x, &mouse_y);
++
++    CursorViewport viewport{};
++
++    if (!map_cursor_to_output(
++            mouse_x, mouse_y, viewport))
++        return output_surface->pixels;
++
++    // Draw a registered game-defined cursor instead of the arrow.
++    if (selected_custom_cursor >= 1 &&
++        selected_custom_cursor <= CUSTOM_CURSOR_COUNT &&
++        custom_cursors[selected_custom_cursor - 1].registered) {
++
++        const CustomCursor& cursor =
++            custom_cursors[selected_custom_cursor - 1];
++
++        for (int cy = 0; cy < CUSTOM_CURSOR_SIZE; ++cy) {
++            for (int cx = 0; cx < CUSTOM_CURSOR_SIZE; ++cx) {
++                const uint8_t pixel = cursor.pattern[cy][cx];
++
++                if (pixel == 0)
++                    continue;
++
++                const int64_t x =
++                    static_cast<int64_t>(mouse_x) +
++                    cx - CUSTOM_CURSOR_HOTSPOT;
++
++                const int64_t y =
++                    static_cast<int64_t>(mouse_y) +
++                    cy - CUSTOM_CURSOR_HOTSPOT;
++
++                if (x < viewport.x || y < viewport.y ||
++                    x >= viewport.x + viewport.width ||
++                    y >= viewport.y + viewport.height)
++                    continue;
++
++                cursor_frame[
++                    static_cast<size_t>(y) * stride +
++                    static_cast<size_t>(x)
++                ] = pixel == 1 ? 0xffffffffu : 0xff000000u;
++            }
++        }
++
++        return cursor_frame.data();
++    }
++
++    for (int cy = 0; cy < 18; ++cy) {
++        for (int cx = 0; cx < 12; ++cx) {
++            const char pixel = cursor_shape[cy][cx];
++
++            if (pixel == '.')
++                continue;
++
++            const int64_t x = static_cast<int64_t>(mouse_x) + cx;
++            const int64_t y = static_cast<int64_t>(mouse_y) + cy;
++
++            if (x < viewport.x || y < viewport.y ||
++                x >= viewport.x + viewport.width ||
++                y >= viewport.y + viewport.height)
++                continue;
++
++            cursor_frame[
++                static_cast<size_t>(y) * stride +
++                static_cast<size_t>(x)
++            ] = pixel == 'W' ? 0xffffffffu : 0xff000000u;
++        }
++    }
++
++    return cursor_frame.data();
++}
++
++unsigned pitch()
++{
++    return output_surface ? static_cast<unsigned>(output_surface->pitch) : 0;
++}
++
++} // namespace system3_libretro_video
+diff --git a/src/libretro/libretro_video.h b/src/libretro/libretro_video.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..db1117eb685abd7357e89ceeda42ec30a7d83954
+--- /dev/null
++++ b/src/libretro/libretro_video.h
+@@ -0,0 +1,49 @@
++#ifndef SYSTEM3_LIBRETRO_VIDEO_H
++#define SYSTEM3_LIBRETRO_VIDEO_H
++
++#include <SDL.h>
++
++#include <cstdint>
++
++namespace system3_libretro_video {
++
++bool initialize(unsigned width, unsigned height);
++
++void shutdown();
++
++SDL_Surface* surface();
++
++unsigned width();
++
++unsigned height();
++
++const void* pixels();
++
++unsigned pitch();
++
++// Set the game coordinate extent used by the cursor overlay.
++// The renderer logical size determines the output viewport.
++void set_cursor_geometry(int width, int height);
++
++// Control the software cursor overlay independently of input.
++void set_cursor_visible(bool visible);
++
++// Game-defined cursor patterns.
++// Slots 1-10 contain 32x32 pixels in row-major order.
++// Pixel values: 0 = transparent, 1 = white, 2 = black.
++// The input pattern is copied into internal storage.
++bool register_custom_cursor(
++    unsigned index,
++    const uint8_t (&pattern)[32][32]
++);
++
++// Index 0 selects the standard cursor.
++// Invalid or unregistered indices use the standard cursor.
++void select_custom_cursor(unsigned index);
++
++// Clear all registered patterns and restore the standard cursor.
++void reset_custom_cursors();
++
++} // namespace system3_libretro_video
++
++#endif // SYSTEM3_LIBRETRO_VIDEO_H
+diff --git a/src/resource.cpp b/src/resource.cpp
+index 337fe6c2765d66450e9a1feeb7f475dda7a1f3c5..1763f675e691090a1cd6669f4dbf485dc36b9418 100644
+--- a/src/resource.cpp
++++ b/src/resource.cpp
+@@ -1,13 +1,32 @@
+ #include <limits.h>
++#include <cstring>
++#include <filesystem>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string>
+ #ifdef _WIN32
+ #include <windows.h>
+ #undef ERROR
+ #endif
+ #include "common.h"
++#include "fileio.h"
+ #include "sdl_compat.h"
+ 
++namespace {
++
++// Empty means use the original compile-time resource directory.
++std::string resource_directory;
++
++}
++
++void set_resource_directory(const std::string& dir)
++{
++    resource_directory = dir;
++    while (resource_directory.size() > 1 &&
++           resource_directory.back() == '/')
++        resource_directory.pop_back();
++}
++
+ sdl::IOStream* open_resource(const char* name, const char* type) {
+ #ifdef _WIN32
+ 	// On Windows, read from resource.
+@@ -22,21 +41,37 @@ sdl::IOStream* open_resource(const char* name, const char* type) {
+ #else
+ 	// On Android, read from APK assets.
+ 	// On other platforms, read from a file under RESOURCE_PATH.
+-	char path[PATH_MAX];
+-	snprintf(path, PATH_MAX, "%s%s/%s", RESOURCE_PATH, type, name);
+-	return sdl::IOFromFile(path, "rb");
++	std::string base = resource_directory.empty()
++		? RESOURCE_PATH : resource_directory + "/";
++	if (std::strcmp(type, "fonts") == 0 && !resource_directory.empty()) {
++		auto shared = std::filesystem::path(resource_directory).parent_path() / "alice" / "fonts" / name;
++		if (auto* stream = sdl::IOFromFile(shared.c_str(), "rb"))
++			return stream;
++	}
++	std::string path = base + type + "/" + name;
++	return sdl::IOFromFile(path.c_str(), "rb");
+ #endif
+ }
+ 
+ sdl::IOStream* open_file(const char* name) {
++	if (!name || !*name)
++		return NULL;
++
++	std::string path = name;
++
++	// Resolve game-specific relative paths against the ROM directory.
++	if (path[0] != '/' && path[0] != '\\' &&
++	    !(path.size() >= 2 && path[1] == ':')) {
++		path = FILEIO::get_gamedir() + "/" + path;
++	}
++
+ #ifdef __ANDROID__
+-	// SDL_IOFromFile() treats relative paths as APK assets on Android, so use
+-	// an absolute path to open files relative to the current game directory.
+-	char path[PATH_MAX];
+-	if (!realpath(name, path))
++	// SDL_IOFromFile() treats relative paths as APK assets on Android.
++	char absolute_path[PATH_MAX];
++	if (!realpath(path.c_str(), absolute_path))
+ 		return NULL;
+-	return sdl::IOFromFile(path, "rb");
++	return sdl::IOFromFile(absolute_path, "rb");
+ #else
+-	return sdl::IOFromFile(name, "rb");
++	return sdl::IOFromFile(path.c_str(), "rb");
+ #endif
+ }
+diff --git a/src/sdl_compat.h b/src/sdl_compat.h
+index 1cc158310bedc517494cf3c2a6a7e3e510abd6b6..d4d96a81b9960574fe92a3b95d7d38ac6bef1f7a 100644
+--- a/src/sdl_compat.h
++++ b/src/sdl_compat.h
+@@ -3,6 +3,7 @@
+ 
+ #include <stddef.h>
+ #include <stdint.h>
++#include <string>
+ 
+ #ifndef SYSTEM3_SDL_VERSION
+ #define SYSTEM3_SDL_VERSION 2
+@@ -555,6 +556,9 @@ inline bool FillSurfaceRects(SDL_Surface* surface, const SDL_Rect* rects,
+ 
+ } // namespace sdl
+ 
++// Override the shared resource directory at runtime.
++void set_resource_directory(const std::string& dir);
++
+ sdl::IOStream* open_resource(const char* name, const char* type);
+ sdl::IOStream* open_file(const char* name);
+ 
+diff --git a/src/sys/ags.cpp b/src/sys/ags.cpp
+index 3432b334164b7475260d4f70586cd699354ee7d2..3c03351209d1b21b569567fdc4d23dbace54e0fb 100644
+--- a/src/sys/ags.cpp
++++ b/src/sys/ags.cpp
+@@ -5,6 +5,11 @@
+ */
+ 
+ #include "ags.h"
++
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_input.h"
++#include "libretro_video.h"
++#endif
+ #include <ctype.h>
+ #include <algorithm>
+ #include <string.h>
+@@ -49,8 +54,20 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
+ 		window_height = screen_height = 400;
+ 	}
+ 
+-	sdl::SetWindowContentSize(g_window, window_width, window_height);
+-	sdl::SetRenderLogicalPresentation(g_renderer, window_width, window_height);
++	if (g_window)
++		sdl::SetWindowContentSize(g_window, window_width, window_height);
++	sdl::SetRenderLogicalPresentation(
++		g_renderer, window_width, window_height);
++
++#ifdef SYSTEM3_LIBRETRO
++	// Keep virtual mouse coordinates in game screen space.
++	system3_libretro_set_mouse_bounds(
++		screen_width, screen_height);
++
++	// Map the cursor hotspot to the rendered output viewport.
++	system3_libretro_video::set_cursor_geometry(
++		screen_width, screen_height);
++#endif
+ 	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+ 	scanline_texture = NULL;
+ 
+@@ -201,6 +218,11 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
+ 
+ AGS::~AGS()
+ {
++	if (scanline_texture) {
++		SDL_DestroyTexture(scanline_texture);
++		scanline_texture = NULL;
++	}
++
+ 	// カーソル開放
+ 	for(int i = 0; i < 10; i++) {
+ 		if(hCursor[i]) {
+@@ -364,9 +386,17 @@ void AGS::load_censor_list(const char* fname)
+ 	if (!fname || !*fname)
+ 		return;
+ 
+-	FILE *fp = fopen(fname, "r");
++	std::string path = fname;
++
++	// Resolve relative censor-list paths from the ROM directory.
++	if (path[0] != '/' && path[0] != '\\' &&
++	    !(path.size() >= 2 && path[1] == ':')) {
++		path = FILEIO::get_gamedir() + "/" + path;
++	}
++
++	FILE *fp = fopen(path.c_str(), "r");
+ 	if (!fp) {
+-		ERROR("failed to open %s", fname);
++		ERROR("failed to open %s", path.c_str());
+ 		return;
+ 	}
+ 
+diff --git a/src/sys/ags_cursor.cpp b/src/sys/ags_cursor.cpp
+index 3a5bf0a82e5d0ef3d8d52e935e6578c7e8de2251..c43395fbc3ed65721738bc4215a9f652e14a1fbd 100644
+--- a/src/sys/ags_cursor.cpp
++++ b/src/sys/ags_cursor.cpp
+@@ -5,6 +5,9 @@
+ */
+ 
+ #include "ags.h"
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_video.h"
++#endif
+ #include <string.h>
+ 
+ extern SDL_Window* g_window;
+@@ -46,6 +49,20 @@ void AGS::load_cursor(int page, uint8_t flags)
+ 		}
+ 
+ 		// フォント生成
++#ifdef SYSTEM3_LIBRETRO
++		uint8_t pattern[32][32];
++
++		for (int y = 0; y < 32; ++y) {
++			for (int x = 0; x < 32; ++x) {
++				pattern[y][x] = pat[y + 1][x + 1];
++			}
++		}
++
++		system3_libretro_video::register_custom_cursor(
++			static_cast<unsigned>(i + 1),
++			pattern
++		);
++#else
+ 		uint8 amask[128], xmask[128];
+ 		memset(amask, 0, sizeof(amask));
+ 		memset(xmask, 0, sizeof(xmask));
+@@ -76,14 +93,21 @@ void AGS::load_cursor(int page, uint8_t flags)
+ 		}
+ 		// TODO: fix amask/xmask values
+ 		hCursor[i] = SDL_CreateCursor(amask, xmask, 32, 32, 2, 2);
++#endif
+ 	}
+ }
+ 
+ void AGS::select_cursor()
+ {
++#ifdef SYSTEM3_LIBRETRO
++	system3_libretro_video::select_custom_cursor(
++		static_cast<unsigned>(cursor_index)
++	);
++#else
+ 	if(cursor_index == 0) {
+ 		SDL_SetCursor(SDL_GetDefaultCursor());
+ 	} else if(1 <= cursor_index && cursor_index <= 10 && hCursor[cursor_index - 1]) {
+ 		SDL_SetCursor(hCursor[cursor_index - 1]);
+ 	}
++#endif
+ }
+diff --git a/src/sys/ald_midi.h b/src/sys/ald_midi.h
+index 62af7afd28e731a0c1d9d62ec2238be6d77382f7..38d223e620bdd50a1fec2264af865e8564cd2007 100644
+--- a/src/sys/ald_midi.h
++++ b/src/sys/ald_midi.h
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <vector>
+ #include "sdl_compat.h"
++#include "fileio.h"
+ 
+ inline std::vector<uint8_t> read_ald_entry(size_t index, char type)
+ {
+@@ -29,7 +30,7 @@ inline std::vector<uint8_t> read_ald_entry(size_t index, char type)
+ 		std::sort(candidates.begin(), candidates.end());
+ 		if (!candidates.empty()) archive = candidates.front();
+ 	};
+-	scan(".");
++	scan(std::filesystem::u8path(FILEIO::get_gamedir()));
+ 	if (archive.empty()) return {};
+ 	// Read only the tables and the requested entry. A WAV volume can be large.
+ 	auto read_at = [](const std::filesystem::path& path, size_t pos, size_t count) {
+diff --git a/src/sys/bgm_mp3.h b/src/sys/bgm_mp3.h
+index f64da31d3b1bd9289893021bb3d8ca2eb017237e..ef0c96a0289a00fff493a6a50aba13651f2bd9a1 100644
+--- a/src/sys/bgm_mp3.h
++++ b/src/sys/bgm_mp3.h
+@@ -6,6 +6,7 @@
+ #include <filesystem>
+ #include <string>
+ #include <vector>
++#include "fileio.h"
+ 
+ inline std::string find_bgm_mp3(int page)
+ {
+@@ -16,7 +17,8 @@ inline std::string find_bgm_mp3(int page)
+ 		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+ 		return s;
+ 	};
+-	for (const char* dir : {"BGM", "bgm"}) {
++	for (const char* subdir : {"BGM", "bgm"}) {
++		const auto dir = std::filesystem::u8path(FILEIO::get_gamedir()) / subdir;
+ 		std::error_code ec;
+ 		std::vector<std::pair<int, std::string>> matches;
+ 		for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+diff --git a/src/sys/game_id.cpp b/src/sys/game_id.cpp
+index cd155f0b0e023a8c92a36e9b6326d73bc980dd9f..02d161fc3ca58169b4b8af6dceaacb469294d0b0 100644
+--- a/src/sys/game_id.cpp
++++ b/src/sys/game_id.cpp
+@@ -234,12 +234,14 @@ GameId::GameId(const Config& config)
+ 		entry = lookup(crc32_a, crc32_b);
+ 		if (crc32_a && !entry) {
+ 			WARNING("Cannot determine game id. crc32_a: %08x, crc32_b: %08x", crc32_a, crc32_b);
++#ifndef SYSTEM3_LIBRETRO
+ 			SDL_ShowSimpleMessageBox(
+ 				SDL_MESSAGEBOX_WARNING, "system3",
+ 				"Unable to determine game ID.\n"
+ 				"If you are running a modified game, please specify 'game = <original-game-id>' in system3.ini.\n"
+ 				"See README.md for more information.",
+ 				NULL);
++#endif
+ 		}
+ 	}
+ 	if (entry) {
+diff --git a/src/sys/mako.h b/src/sys/mako.h
+index 56b0936fa27695837b6a18a1046c426fb8f418f8..a6a12bf45c9e4633ec5318c4410cefd784183473 100644
+--- a/src/sys/mako.h
++++ b/src/sys/mako.h
+@@ -39,6 +39,10 @@ public:
+ 	void stop_pcm();
+ 	bool check_pcm();
+ 
++#ifdef SYSTEM3_LIBRETRO
++	static void render_audio(int16_t* buffer, int frames);
++#endif
++
+ 	void set_cd_track(int num, int track) { cd_track[num] = track; }
+ 	bool is_cd_available() const;
+ 
+diff --git a/src/sys/nact.cpp b/src/sys/nact.cpp
+index c350da9ee031fe4b4f9bed01ffbfe220fe2e72c0..67329307cfc4df6f326f0236942dd82c50cc344f 100644
+--- a/src/sys/nact.cpp
++++ b/src/sys/nact.cpp
+@@ -9,6 +9,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "nact.h"
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_input.h"
++#endif
+ #include "encoding.h"
+ #include "ags.h"
+ #include "mako.h"
+@@ -42,7 +45,7 @@ NACT::NACT(const Config& config, const GameId& game_id)
+ 	  config(config),
+ 	  game_id(game_id),
+ 	  strings(config.get_strings(encoding.get(), game_id.language == ENGLISH)),
+-	  seed(SDL_GetTicks()),
++	  seed(system3_get_ticks()),
+ 	  cg_flags(CG_GET_PALETTE | CG_EXTRACT_PALETTE | CG_EXTRACT_CG)
+ {
+ 	platform_initialize();
+@@ -79,6 +82,7 @@ NACT::NACT(const Config& config, const GameId& game_id)
+ 	init_windows();
+ 	init_text();
+ 
++#ifndef SYSTEM3_LIBRETRO
+ 	SDL_Init(sdl::INIT_GAMEPAD);
+ #if SYSTEM3_SDL_VERSION == 2
+ 	for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+@@ -104,6 +108,7 @@ NACT::NACT(const Config& config, const GameId& game_id)
+ 	}
+ 	SDL_free(ids);
+ #endif
++#endif // !SYSTEM3_LIBRETRO
+ }
+ 
+ NACT::~NACT()
+@@ -543,11 +548,11 @@ void NACT::text_wait()
+ 	if (msgskip->skipping())
+ 		return;
+ 
+-	Uint32 dwTime = SDL_GetTicks() + text_wait_time;
++	Uint32 dwTime = system3_get_ticks() + text_wait_time;
+ 	while (!terminate) {
+ 		if (get_key(false) && wait_keydown)
+ 			break;
+-		if (dwTime <= SDL_GetTicks())
++		if (dwTime <= system3_get_ticks())
+ 			break;
+ 		sys_sleep(16);
+ 	}
+@@ -657,16 +662,56 @@ int NACT::menu_select()
+ 	for(bool selectable = true;;) {
+ 		// 入力待機
+ 		int val = 0, current_mx = mx, current_my = my;
++#ifdef SYSTEM3_LIBRETRO
++		bool pad_confirm = false;
++#endif
+ 		for(;;) {
+ 			if(terminate) {
+ 				return -1;
+ 			}
++#ifdef SYSTEM3_LIBRETRO
++			// Keep texthook notification without merging input sources.
++			get_key();
++			const uint8_t pad_buttons =
++				system3_libretro_get_key();
++			const uint8_t mouse_buttons =
++				system3_libretro_get_mouse_buttons();
++			if (!pad_buttons && system3_libretro_mouse_active()) {
++				get_cursor(&current_mx, &current_my);
++				if (current_mx != mx || current_my != my ||
++				    (mouse_buttons & 0x10)) {
++					mx = current_mx;
++					my = current_my;
++					const int index = (my - sy) / height;
++					selectable = sx <= mx && mx <= ex &&
++						my >= sy && index >= 0 &&
++						index < num_items;
++					if (selectable && current_index != index) {
++						current_index = index;
++						redraw_menu_window(menu_window, current_index);
++					}
++				}
++			}
++			if (pad_buttons) {
++				val = pad_buttons;
++				pad_confirm = (val == 0x10);
++			} else if (mouse_buttons & 0x20) {
++				val = 0x20;
++			} else if (mouse_buttons & 0x10) {
++				val = 0x10;
++			}
++#else
+ 			get_cursor(&current_mx, &current_my);
+ 			int dx = mx - current_mx;
+ 			int dy = my - current_my;
+ 			if (dx*dx + dy*dy > 10)
+ 				break;
++#endif
++#ifdef SYSTEM3_LIBRETRO
++			if(val != 0) {
++#else
+ 			if((val = get_key()) != 0) {
++#endif
+ 				sys_sleep(100);
+ 				break;
+ 			}
+@@ -677,7 +722,12 @@ int NACT::menu_select()
+ 		bool keyboard_confirm = val == 16 && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_RETURN];
+ 		// Resolve a Rance 2 hint menu click against the actual row.
+ 		bool rance2_click = game_id.is(GameId::RANCE2_HINT) && val == 16 &&
+-			!keyboard_confirm && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK);
++			!keyboard_confirm &&
++#ifdef SYSTEM3_LIBRETRO
++			!pad_confirm && (system3_libretro_get_mouse_buttons() & 0x10);
++#else
++			(SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK);
++#endif
+ 		int clicked_index = -1;
+ 		if (rance2_click) {
+ 			int click_x, click_y;
+@@ -690,6 +740,10 @@ int NACT::menu_select()
+ 		}
+ 		if(val) {
+ 			wait_key_release();
++#ifdef SYSTEM3_LIBRETRO
++			if (terminate)
++				return -1;
++#endif
+ 		}
+ 
+ 		if(val == 0) {
+@@ -715,15 +769,28 @@ int NACT::menu_select()
+ 			}
+ 			redraw_menu_window(menu_window, current_index);
+ 			selectable = true;
++#ifdef SYSTEM3_LIBRETRO
++			// Keep the virtual cursor aligned with pad selection.
++			set_cursor(ex - 16, sy + current_index * height + height / 2);
++			get_cursor(&mx, &my);
++#endif
+ 		} else if (rance2_click) {
+ 			if (clicked_index >= 0) {
+ 				current_index = clicked_index;
+ 				break;
+ 			}
+ 			selectable = false;
+-		} else if(val == 16 && (selectable || keyboard_confirm)) {
++		} else if(val == 16 && (selectable || keyboard_confirm
++#ifdef SYSTEM3_LIBRETRO
++			|| pad_confirm
++#endif
++			)) {
+ 			break;
+ 		} else if(val == 32) {
++			// Rance 2 Hint's menu has no safe cancel branch. Falling through
++			// can start the development story instead of returning to the menu.
++			if (game_id.is(GameId::RANCE2_HINT))
++				continue;
+ 			current_index = -1;
+ 			break;
+ 		}
+@@ -751,7 +818,7 @@ void NACT::wait_after_open_menu()
+ {
+ 	if (mouse_move_enabled) {
+ 		// 連打による誤クリック防止
+-		Uint32 dwTime = SDL_GetTicks();
++		Uint32 dwTime = system3_get_ticks();
+ 		Uint32 dwWait = dwTime + 400;
+ 
+ 		while(dwTime < dwWait) {
+@@ -759,7 +826,7 @@ void NACT::wait_after_open_menu()
+ 				return;
+ 			}
+ 			sys_sleep(10);
+-			dwTime = SDL_GetTicks();
++			dwTime = system3_get_ticks();
+ 		}
+ 	}
+ 
+@@ -773,11 +840,19 @@ void NACT::fade_out(int duration_ms, bool white)
+ 
+ 	ags->set_fade_color(white);
+ 
+-	uint32_t start = SDL_GetTicks();
++	uint32_t start = system3_get_ticks();
+ 	int level = 0;
+ 	while (level < 255) {
++#ifdef SYSTEM3_LIBRETRO
++		if (terminate)
++			return;
++#endif
+ 		sys_sleep(16);
+-		int t = SDL_GetTicks() - start;
++#ifdef SYSTEM3_LIBRETRO
++		if (terminate)
++			return;
++#endif
++		int t = system3_get_ticks() - start;
+ 		level = t >= duration_ms ? 255 : t * 255 / duration_ms;
+ 		ags->set_fade_level(level);
+ 	}
+@@ -789,11 +864,19 @@ void NACT::fade_in(int duration_ms)
+ 	if (!ags->is_faded())
+ 		return;
+ 
+-	uint32_t start = SDL_GetTicks();
++	uint32_t start = system3_get_ticks();
+ 	int level = 255;
+ 	while (level > 0) {
++#ifdef SYSTEM3_LIBRETRO
++		if (terminate)
++			return;
++#endif
+ 		sys_sleep(16);
+-		int t = SDL_GetTicks() - start;
++#ifdef SYSTEM3_LIBRETRO
++		if (terminate)
++			return;
++#endif
++		int t = system3_get_ticks() - start;
+ 		level = t >= duration_ms ? 0 : (duration_ms - t) * 255 / duration_ms;
+ 		ags->set_fade_level(level);
+ 	}
+@@ -807,7 +890,9 @@ void NACT::sys_sleep(int ms) {
+ 	if (g_debugger)
+ 		g_debugger->on_sleep();
+ #endif
+-#ifdef __EMSCRIPTEN__
++#ifdef SYSTEM3_LIBRETRO
++	system3_sleep(ms);
++#elif defined(__EMSCRIPTEN__)
+ 	emscripten_sleep(ms);
+ #else
+ 	SDL_Delay(ms);
+diff --git a/src/sys/nact_gakuenking.cpp b/src/sys/nact_gakuenking.cpp
+index 2b335ddd7dcb54424df7c561967d39c61dea5948..5bbdfd6141827234d49f107f3eb213219034b29c 100644
+--- a/src/sys/nact_gakuenking.cpp
++++ b/src/sys/nact_gakuenking.cpp
+@@ -9,6 +9,10 @@
+ #include "ags.h"
+ #include "fileio.h"
+ #include "mako.h"
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_input.h"
++#include "libretro_video.h"
++#endif
+ 
+ #define D01 var[1]
+ #define D02 var[2]
+@@ -226,8 +230,8 @@ private:
+ 	static int ticks_to_ms(int ticks) { return ticks * 1000 / 60; }
+ 
+ 	void wait_ticks(int ticks) {
+-		uint32_t deadline = SDL_GetTicks() + ticks_to_ms(ticks);
+-		while (!terminate && SDL_GetTicks() < deadline)
++		uint32_t deadline = system3_get_ticks() + ticks_to_ms(ticks);
++		while (!terminate && system3_get_ticks() < deadline)
+ 			sys_sleep(16);
+ 	}
+ 
+@@ -601,7 +605,7 @@ private:
+ 		int sprite_x = (map_sprite_x - origin_x) * TILE_SIZE;
+ 		int sprite_y = (map_sprite_y - origin_y) * TILE_SIZE;
+ 
+-		uint32_t start = SDL_GetTicks();
++		uint32_t start = system3_get_ticks();
+ 		for (int frame = 1; frame <= frames && !terminate; frame++) {
+ 			int wx = step_position(window_x, view_step_x, frame, frames);
+ 			int wy = step_position(window_y, view_step_y, frame, frames);
+@@ -613,7 +617,7 @@ private:
+ 				draw_map_sprite(map_sprite_frame, VIEW_X + sx - wx, VIEW_Y + sy - wy);
+ 			}
+ 			uint32_t deadline = start + duration * frame / frames;
+-			uint32_t now = SDL_GetTicks();
++			uint32_t now = system3_get_ticks();
+ 			if (now < deadline)
+ 				sys_sleep(deadline - now);
+ 		}
+@@ -801,7 +805,7 @@ private:
+ 			map_marker_saved_color_stale = false;
+ 		}
+ 
+-		uint32_t now = SDL_GetTicks();
++		uint32_t now = system3_get_ticks();
+ 		if (now >= map_marker_blink_deadline) {
+ 			map_marker_blink_deadline = now + ticks_to_ms(map_animation_ticks + 10);
+ 			map_marker_blink_color ^= 0x0f;
+@@ -889,11 +893,24 @@ private:
+ 			if (key & 0x30) {
+ 				int x, y;
+ 				get_cursor(&x, &y);  // pumps the events SDL_GetMouseState needs
++#ifdef SYSTEM3_LIBRETRO
++				const uint8_t pad_buttons =
++					system3_libretro_get_key() & 0x30;
++				const uint8_t mouse_buttons =
++					system3_libretro_get_mouse_buttons();
++				if (pad_buttons)
++					D01 = (pad_buttons & 0x10) ? 0x10 : 0x20;
++				else if (mouse_buttons)
++					move_input_click((mouse_buttons & 0x10) != 0, x, y);
++				else
++					D01 = (key & 0x10) ? 0x10 : 0x20;
++#else
+ 				uint32_t buttons = SDL_GetMouseState(NULL, NULL);
+ 				if (!buttons)
+ 					D01 = (key & 0x10) ? 0x10 : 0x20;  // Enter or the cancel key
+ 				else
+ 					move_input_click(buttons & SDL_BUTTON_LMASK, x, y);
++#endif
+ 				return;
+ 			}
+ 			update_map_marker();
+@@ -1471,7 +1488,11 @@ private:
+ 		get_cursor(&seen_x, &seen_y);
+ 		// Hides the system pointer and draws the cursor at (cx, cy) instead.
+ 		auto show_cursor = [&] {
++#ifdef SYSTEM3_LIBRETRO
++			system3_libretro_video::set_cursor_visible(false);
++#else
+ 			sdl::HideCursor();
++#endif
+ 			draw_mouse_cursor(shape, cx, cy);
+ 			cursor_drawn = true;
+ 		};
+@@ -1480,7 +1501,11 @@ private:
+ 		auto hide_cursor = [&] {
+ 			if (!cursor_drawn)
+ 				return;
++#ifdef SYSTEM3_LIBRETRO
++			system3_libretro_video::set_cursor_visible(true);
++#else
+ 			sdl::ShowCursor();
++#endif
+ 			ags->copy_screen(SCREEN_BACK, SCREEN_FRONT, cx, cy, cx + MOUSE_CURSOR_SIZE - 1,
+ 			                 cy + MOUSE_CURSOR_SIZE - 1, cx, cy);
+ 			cursor_drawn = false;
+diff --git a/src/sys/nact_input.cpp b/src/sys/nact_input.cpp
+index 9e8b41074f917a1287ded3de7a2d56437db60970..2ecd60a177692c91d6a926291aba4cbe5c0bfadf 100644
+--- a/src/sys/nact_input.cpp
++++ b/src/sys/nact_input.cpp
+@@ -11,6 +11,9 @@
+ #include "nact.h"
+ #include "ags.h"
+ #include "texthook.h"
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_input.h"
++#endif
+ #include "debugger/debugger.h"
+ 
+ enum TouchState {
+@@ -127,11 +130,14 @@ void NACT::process_next_event()
+ 
+ uint8 NACT::get_key(bool notify_texthook)
+ {
+-	uint8 val = 0;
+-
+ 	if (notify_texthook)
+ 		texthook_keywait();
+ 
++#ifdef SYSTEM3_LIBRETRO
++	return system3_libretro_get_key() |
++	       system3_libretro_get_mouse_buttons();
++#else
++	uint8 val = 0;
+ 	pump_events();
+ 
+ 	// キーボード＆マウス
+@@ -161,6 +167,7 @@ uint8 NACT::get_key(bool notify_texthook)
+ 	}
+ 
+ 	return val;
++#endif
+ }
+ 
+ void NACT::wait_key_release(uint8_t mask) {
+@@ -170,24 +177,40 @@ void NACT::wait_key_release(uint8_t mask) {
+ 
+ void NACT::get_cursor(int* x, int* y)
+ {
++#ifdef SYSTEM3_LIBRETRO
++	system3_libretro_set_mouse_bounds(
++		ags->screen_width, ags->screen_height);
++	system3_libretro_get_mouse_position(x, y);
++#else
+ 	pump_events();
+ 	*x = mousex;
+ 	*y = mousey;
++#endif
+ }
+ 
+ void NACT::set_cursor(int x, int y)
+ {
++#ifdef SYSTEM3_LIBRETRO
++	system3_libretro_set_mouse_bounds(
++		ags->screen_width, ags->screen_height);
++	system3_libretro_set_mouse_position(x, y);
++#else
+ 	if (!mouse_move_enabled)
+ 		return;
+ 	sdl::RenderCoordinatesToWindow(g_renderer, g_window, &x, &y);
+ 	SDL_WarpMouseInWindow(g_window, x, y);
++#endif
+ }
+ 
+ int NACT::get_wheel()
+ {
++#ifdef SYSTEM3_LIBRETRO
++	return system3_libretro_get_mouse_wheel();
++#else
+ 	int val = wheel;
+ 	wheel = 0;
+ 	return val;
++#endif
+ }
+ 
+ void NACT::show_quit_dialog()
+diff --git a/src/sys/nact_sys1.cpp b/src/sys/nact_sys1.cpp
+index 1b17e7c5a8c77927b9854c24cc7ef4627f74b59c..834e3be0fc24960b6ff8e8c8c2653a9a51ebba00 100644
+--- a/src/sys/nact_sys1.cpp
++++ b/src/sys/nact_sys1.cpp
+@@ -46,28 +46,28 @@ protected:
+ 	void exec_y(int cmd, int param);
+ 
+ 	void wait_impl(int tm) {
+-		uint32_t dwTime = SDL_GetTicks() + tm;
+-		while (!terminate && SDL_GetTicks() < dwTime) {
++		uint32_t dwTime = system3_get_ticks() + tm;
++		while (!terminate && system3_get_ticks() < dwTime) {
+ 			sys_sleep(16);
+ 		}
+ 	}
+ 
+ 	void wait_keyquit_impl(int tm) {
+-		Uint32 dwTime = SDL_GetTicks() + tm;
++		Uint32 dwTime = system3_get_ticks() + tm;
+ 		while (!terminate) {
+ 			if (get_key()) {
+ 				while (!terminate) {
+ 					if (!get_key()) {
+ 						break;
+ 					}
+-					if (dwTime <= SDL_GetTicks()) {
++					if (dwTime <= system3_get_ticks()) {
+ 						break;
+ 					}
+ 					sys_sleep(16);
+ 				}
+ 				break;
+ 			}
+-			if (dwTime <= SDL_GetTicks()) {
++			if (dwTime <= system3_get_ticks()) {
+ 				break;
+ 			}
+ 			sys_sleep(16);
+diff --git a/src/sys/nact_sys2.cpp b/src/sys/nact_sys2.cpp
+index 076e9c04f9ea888e7947891bb22d0def8a8f9c34..7fce9de26bd52d612f99d0fa69281d6d33cac89c 100644
+--- a/src/sys/nact_sys2.cpp
++++ b/src/sys/nact_sys2.cpp
+@@ -15,6 +15,9 @@
+ #include "encoding.h"
+ #include "texthook.h"
+ #include <cstdlib>
++#ifdef SYSTEM3_LIBRETRO
++#include "libretro_engine.h"
++#endif
+ 
+ namespace {
+ 
+@@ -50,28 +53,28 @@ protected:
+ 	uint16 cali() override;
+ 
+ 	void wait_impl(int tm) {
+-		uint32_t dwTime = SDL_GetTicks() + tm;
+-		while (!terminate && SDL_GetTicks() < dwTime) {
++		uint32_t dwTime = system3_get_ticks() + tm;
++		while (!terminate && system3_get_ticks() < dwTime) {
+ 			sys_sleep(16);
+ 		}
+ 	}
+ 
+ 	void wait_keyquit_impl(int tm) {
+-		Uint32 dwTime = SDL_GetTicks() + tm;
++		Uint32 dwTime = system3_get_ticks() + tm;
+ 		while (!terminate) {
+ 			if (get_key()) {
+ 				while (!terminate) {
+ 					if (!get_key()) {
+ 						break;
+ 					}
+-					if (dwTime <= SDL_GetTicks()) {
++					if (dwTime <= system3_get_ticks()) {
+ 						break;
+ 					}
+ 					sys_sleep(16);
+ 				}
+ 				break;
+ 			}
+-			if (dwTime <= SDL_GetTicks()) {
++			if (dwTime <= system3_get_ticks()) {
+ 				break;
+ 			}
+ 			sys_sleep(16);
+@@ -714,7 +717,7 @@ void NACT_Sys2::exec_y(int cmd, int param)
+ 			break;
+ 		case 3:
+ 			{
+-				Uint32 dwTime = SDL_GetTicks() + param * 1000 / 60;
++				Uint32 dwTime = system3_get_ticks() + param * 1000 / 60;
+ 				for(;;) {
+ 					if(terminate) {
+ 						return;
+@@ -723,7 +726,7 @@ void NACT_Sys2::exec_y(int cmd, int param)
+ //					if(RND && wait_keydown) {
+ //						break;
+ //					}
+-					if(dwTime <= SDL_GetTicks()) {
++					if(dwTime <= system3_get_ticks()) {
+ 						break;
+ 					}
+ 					sys_sleep(16);
+@@ -1315,24 +1318,30 @@ class NACT_Rance4Option final : public NACT_Rance4 {
+ 	uint32_t random_pit_hz = 2457600;
+ 
+ 	void init_pc98_random() {
+-		const char* path = std::getenv("SYSTEM3KAI_PC98_BIOS");
+-		if (!path || !*path)
+-			return;
+-		FILE* fp = fopen(path, "rb");
++		const char* override_path = std::getenv("SYSTEM3KAI_PC98_BIOS");
++		std::string bios_path;
++		if (override_path) {
++			if (!*override_path) return;
++			bios_path = override_path;
++		}
++#ifdef SYSTEM3_LIBRETRO
++		else if (!system3_libretro_engine::get_system_directory().empty()) {
++			bios_path = system3_libretro_engine::get_system_directory() + "/np2kai/bios.rom";
++		}
++#endif
++		if (bios_path.empty()) return;
++		SDL_RWops* fp = SDL_RWFromFile(bios_path.c_str(), "rb");
+ 		if (fp) {
+-			if (fseek(fp, 0, SEEK_END) == 0) {
+-				long size = ftell(fp);
+-				// PC-98 BIOS dumps cover E8000-FFFFF (96 KiB),
+-				// or F0000-FFFFF (64 KiB).
+-				if ((size == 0x18000 || size == 0x10000) &&
+-				    fseek(fp, size - 0x10000, SEEK_SET) == 0) {
+-					random_bios.resize(0x10000);
+-					if (fread(random_bios.data(), 1, random_bios.size(), fp) != random_bios.size())
+-						random_bios.clear();
+-				}
++			Sint64 size = SDL_RWsize(fp);
++			if ((size == 0x18000 || size == 0x10000) &&
++			    SDL_RWseek(fp, size - 0x10000, RW_SEEK_SET) >= 0) {
++				random_bios.resize(0x10000);
++				if (SDL_RWread(fp, random_bios.data(), 1, random_bios.size()) != random_bios.size())
++					random_bios.clear();
+ 			}
+-			fclose(fp);
++			SDL_RWclose(fp);
+ 		}
++
+ 		if (random_bios.empty()) {
+ 			WARNING("Rance 4 option: could not read PC-98 BIOS for random generator");
+ 			return;
+diff --git a/src/sys/nact_sys3.cpp b/src/sys/nact_sys3.cpp
+index b26678ba155d55718a34735f759f1f2305df2fdd..544970eea4aad834cc9539e62f9b6cb0d8fc62f6 100644
+--- a/src/sys/nact_sys3.cpp
++++ b/src/sys/nact_sys3.cpp
+@@ -691,7 +691,7 @@ void NACT_Sys3::exec_y(int cmd, int param)
+ 			} else if(param == 10001) {
+ 				wait_keydown = true;
+ 			} else {
+-				Uint32 dwTime = SDL_GetTicks() + param * 1000 / 60;
++				Uint32 dwTime = system3_get_ticks() + param * 1000 / 60;
+ 				for(;;) {
+ 					if(terminate) {
+ 						return;
+@@ -700,7 +700,7 @@ void NACT_Sys3::exec_y(int cmd, int param)
+ 					if(RND && wait_keydown) {
+ 						break;
+ 					}
+-					if(dwTime <= SDL_GetTicks()) {
++					if(dwTime <= system3_get_ticks()) {
+ 						break;
+ 					}
+ 					sys_sleep(16);
+diff --git a/src/sys/simple_midi.h b/src/sys/simple_midi.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cedbb5abcd789d10975d1103f0371d53c39ac238
+--- /dev/null
++++ b/src/sys/simple_midi.h
+@@ -0,0 +1,145 @@
++// Portable, sample-clock MIDI fallback for libretro builds without FluidSynth.
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++class SimpleMidi {
++    struct Event { uint64_t tick, sample; uint32_t msg; };
++    struct Voice {
++        bool active = false, releasing = false;
++        int channel = 0, note = 0, program = 0;
++        double phase = 0, env = 0;
++        uint32_t noise = 1;
++    };
++    std::vector<Event> events;
++    std::array<Voice, 64> voices{};
++    std::array<int, 16> program{}, volume{}, pan{}, bend{};
++    size_t cursor = 0;
++    uint64_t position = 0, length = 0;
++    int rate = 44100, repeats = 0;
++    bool looped = false;
++    static uint32_t be(const std::vector<uint8_t>& b, size_t p, int n) {
++        uint32_t x = 0;
++        while (n-- && p < b.size()) x = (x << 8) | b[p++];
++        return x;
++    }
++public:
++    bool open(const std::vector<uint8_t>& b, int hz, int loops) {
++        if (b.size() < 14 || be(b,0,4) != 0x4d546864 || be(b,4,4) < 6) return false;
++        unsigned division = be(b,12,2), tracks = be(b,10,2);
++        if (!division || division & 0x8000 || tracks > 256) return false;
++        size_t p = 8 + be(b,4,4);
++        for (unsigned t = 0; t < tracks; ++t) {
++            if (p > b.size() || b.size()-p < 8 || be(b,p,4) != 0x4d54726b) return false;
++            size_t size = be(b,p+4,4); p += 8;
++            if (size > b.size()-p) return false;
++            size_t end = p + size;
++            uint64_t tick = 0;
++            uint8_t running = 0;
++            auto vlq = [&](uint32_t& value) {
++                value = 0;
++                for (int i=0; i<4 && p<end; ++i) {
++                    uint8_t c=b[p++]; value=(value<<7)|(c&127);
++                    if (!(c&128)) return true;
++                }
++                return false;
++            };
++            while (p < end) {
++                uint32_t delta;
++                if (!vlq(delta) || p >= end) return false;
++                tick += delta;
++                uint8_t status = b[p];
++                if (status & 128) { ++p; if (status < 0xf0) running=status; }
++                else { status=running; if (!status) return false; }
++                if (status == 0xff) {
++                    if (p >= end) return false;
++                    int type=b[p++]; uint32_t n;
++                    if (!vlq(n) || n > end-p) return false;
++                    if (type == 0x51 && n == 3) events.push_back({tick,0,0x1000000u | be(b,p,3)});
++                    p += n;
++                } else if (status == 0xf0 || status == 0xf7) {
++                    uint32_t n; if (!vlq(n) || n > end-p) return false; p += n; running=0;
++                } else if (status < 0xf0) {
++                    int n = ((status & 0xf0)==0xc0 || (status & 0xf0)==0xd0) ? 1 : 2;
++                    if (size_t(n)>end-p) return false;
++                    uint8_t a=b[p++], c=n==2 ? b[p++] : 0;
++                    events.push_back({tick,0,uint32_t(status)|(uint32_t(a)<<8)|(uint32_t(c)<<16)});
++                } else return false;
++            }
++        }
++        if (events.empty()) return false;
++        std::stable_sort(events.begin(), events.end(), [](auto& a, auto& b){return a.tick < b.tick;});
++        long double sample = 0; uint64_t last = 0; uint32_t tempo = 500000;
++        rate = hz;
++        for (auto& e : events) {
++            sample += (long double)(e.tick-last)*tempo*rate/(division*1000000.0L);
++            if (sample > 0x1p52L) return false;
++            e.sample = uint64_t(sample); last=e.tick;
++            if (e.msg & 0x1000000u) tempo=e.msg & 0xffffffu;
++        }
++        length = uint64_t(sample) + rate/4;
++        repeats = loops > 0 ? loops-1 : -1;
++        reset_channels();
++        return true;
++    }
++    void reset_channels() {
++        voices = {}; program.fill(0); volume.fill(100); pan.fill(64); bend.fill(8192);
++        cursor=0; position=0;
++    }
++    void render(int16_t* out, int frames) {
++        constexpr double tau = 6.283185307179586;
++        for (int i=0; i<frames; ++i) {
++            if (position >= length) {
++                looped=true;
++                if (repeats != 0) { if (repeats > 0) --repeats; reset_channels(); }
++                else { voices={}; continue; }
++            }
++            while (cursor < events.size() && events[cursor].sample <= position) {
++                uint32_t m=events[cursor++].msg;
++                if (m & 0x1000000u) continue;
++                int ch=m&15, op=m&0xf0, a=(m>>8)&127, v=(m>>16)&127;
++                if (op==0xc0) program[ch]=a;
++                else if (op==0xe0) bend[ch]=a+(v<<7);
++                else if (op==0xb0) {
++                    if (a==7) volume[ch]=v;
++                    if (a==10) pan[ch]=v;
++                    if (a==120 || a==123) for (auto& w:voices) if (w.channel==ch) w.releasing=true;
++                } else if (op==0x80 || (op==0x90 && !v)) {
++                    for (auto& w:voices) if (w.active && w.channel==ch && w.note==a) w.releasing=true;
++                } else if (op==0x90) {
++                    auto it=std::find_if(voices.begin(),voices.end(),[](auto& w){return !w.active;});
++                    if (it==voices.end()) it=voices.begin();
++                    *it={true,false,ch,a,program[ch],0, v/127.0, uint32_t(a+1)};
++                }
++            }
++            double l=0,r=0;
++            for (auto& w:voices) if (w.active) {
++                double freq=440.0*std::exp2((w.note-69+(bend[w.channel]-8192)/4096.0)/12.0);
++                double x=std::sin(w.phase);
++                if (w.channel==9) {
++                    w.noise=w.noise*1664525u+1013904223u;
++                    x=(int32_t(w.noise)>>8)/8388608.0;
++                    w.env*=0.9995;
++                } else {
++                    // Different harmonic balances for GM program families.
++                    double harmonic=(w.program/8==0 ? 0.32 : 0.16 + (w.program/8%4)*0.08);
++                    x=(x+harmonic*std::sin(2*w.phase)+0.10*std::sin(3*w.phase))/1.5;
++                }
++                w.phase += tau*freq/rate;
++                if (w.phase >= tau) w.phase=std::fmod(w.phase,tau);
++                if (w.releasing) w.env*=0.997;
++                if (w.env<0.0002) {w.active=false; continue;}
++                double amp=x*w.env*volume[w.channel]/127.0*2600;
++                l+=amp*(127-pan[w.channel])/127.0; r+=amp*pan[w.channel]/127.0;
++            }
++            auto mix=[](int16_t old, double x){return int16_t(std::clamp(double(old)+x,-32768.0,32767.0));};
++            out[i*2]=mix(out[i*2],l); out[i*2+1]=mix(out[i*2+1],r);
++            ++position;
++        }
++    }
++    bool has_looped() const { return looped; }
++};

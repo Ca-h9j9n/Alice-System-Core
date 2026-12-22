@@ -1,0 +1,3440 @@
+diff --git a/src/config.h b/src/config.h
+index f7bdb0d9ae9813c70c25cfbb427100e570d8d5a3..f50344fca61e4ab61abded65a823e61d4f436281 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -44,7 +44,7 @@ struct Config {
+ 	int midi_device = -1;
+ 	bool print_version = false;
+ 	bool trace = false;
+-	bool use_fm = false;
++	bool use_fm = true;
+ 	bool no_antialias = false;
+ 	bool scanline = false;
+ 	bool fullscreen = false;
+diff --git a/src/emscripten/mako.cpp b/src/emscripten/mako.cpp
+index f4bdffb04487be1cf65181ee2e8ddf0b84936b85..e8b98dd11ae1393123a3fbc42070cb2cd94bbb24 100644
+--- a/src/emscripten/mako.cpp
++++ b/src/emscripten/mako.cpp
+@@ -9,6 +9,7 @@
+ #include "mako.h"
+ #include "fm/mako_ymfm.h"
+ #include "dri.h"
++#include "game_id.h"
+ 
+ namespace {
+ 
+@@ -28,7 +29,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	game_id(game_id)
+ {
+ 	g_mako = this;
+-	amus.open("AMUS.DAT");
++	amus.open(game_id.is(GameId::RANCE2_HINT) ? "GMUS.DAT" : "AMUS.DAT");
+ 	awav.open("AWAV.DAT");
+ 	amse.open("AMSE.DAT");
+ 	mda.open("AMUS.MDA");
+@@ -54,11 +55,11 @@ void MAKO::play_music(int page)
+ 		EM_ASM_ARGS({ xsystem35.cdPlayer.play($0, $1); },
+ 					cd_track[page] + 1, next_loop ? 0 : 1);
+ 	} else {
+-		std::vector<uint8_t> data = amus.load(page);
++		std::vector<uint8_t> data = amus.load_fm(game_id, page);
+ 		if (data.empty())
+ 			return;
+ 		int rate = EM_ASM_INT({ return xsystem35.audio.enable_audio_hook(); });
+-		fm = std::make_unique<MakoYmfm>(rate, std::move(data));
++		fm = std::make_unique<MakoYmfm>(rate, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
+ 	}
+ 
+ 	current_music = page;
+diff --git a/src/fm/mako_ymfm.cpp b/src/fm/mako_ymfm.cpp
+index 249beadd8d40938b383816973bad0b8d54bdc1d0..a5a97c1006599440f3b142459aa62f067a0bedb0 100644
+--- a/src/fm/mako_ymfm.cpp
++++ b/src/fm/mako_ymfm.cpp
+@@ -4,14 +4,11 @@
+ 
+ const int OPNA_CLOCK = 3993600 * 2;
+ 
+-int16_t mixSample(int32_t fm, int32_t ssg) {
+-	return ymfm::clamp(fm * 2 + ssg / 2, -32768, 32767);
+-}
+-
+-MakoYmfm::MakoYmfm(int rate, std::vector<uint8_t> data) :
+-	MakoFM(std::move(data)),
++MakoYmfm::MakoYmfm(int rate, std::vector<uint8_t> data, bool legacy_timer) :
++	MakoFM(std::move(data), legacy_timer),
+ 	sample_rate(rate),
+-	opna(*this)
++	opna(*this),
++	legacy_output(legacy_timer)
+ {
+ 	opna.set_fidelity(ymfm::OPN_FIDELITY_MIN);
+ 	opna.reset();
+@@ -37,6 +34,12 @@ void MakoYmfm::Process(int16_t* stream, int len) {
+ 		int dt = t - last_sync;
+ 		last_sync = t;
+ 		int samples = sample_rate * dt / 1000;
++		if (legacy_output) {
++			// Keep the fractional Timer A period across sequencer ticks.
++			int64_t frames = static_cast<int64_t>(GetTime() * sample_rate / 1000.0);
++			samples = static_cast<int>(frames - legacy_frames);
++			legacy_frames = frames;
++		}
+ 		if (samples > len) {
+ 			samples_left = samples - len;
+ 			samples = len;
+@@ -70,8 +73,15 @@ void MakoYmfm::Generate(int16_t* buf, int samples) {
+ 			opna.generate(&opna_output);
+ 			opna_pos += opna_step;
+ 		}
+-		buf[i] = mixSample(opna_output.data[0], opna_output.data[2]);
+-		buf[i+1] = mixSample(opna_output.data[1], opna_output.data[2]);
++		for (int ch = 0; ch < 2; ++ch) {
++			int32_t sample = opna_output.data[ch] * 2 + opna_output.data[2] / 2;
++			if (legacy_output) {
++				// AC-couple the combined FM and unipolar SSG signal (~12 Hz).
++				dc[ch] += (sample - dc[ch]) * (75.0 / sample_rate);
++				sample -= static_cast<int32_t>(dc[ch]);
++			}
++			buf[i + ch] = ymfm::clamp(sample, -32768, 32767);
++		}
+ 		output_pos += output_step;
+ 	}
+ }
+diff --git a/src/fm/mako_ymfm.h b/src/fm/mako_ymfm.h
+index f908d5b222e32ccefc71431c68bd865f57775351..226cbd9f469d02610fcd57a489c30cc9f53ee113 100644
+--- a/src/fm/mako_ymfm.h
++++ b/src/fm/mako_ymfm.h
+@@ -8,7 +8,7 @@
+ 
+ class MakoYmfm : private MakoFM, private ymfm::ymfm_interface {
+ public:
+-	MakoYmfm(int rate, std::vector<uint8_t> data);
++	MakoYmfm(int rate, std::vector<uint8_t> data, bool legacy_timer = false);
+ 	void Process(int16_t* stream, int len);
+ 	void get_mark(int* mark, int* loop);
+ 
+@@ -30,6 +30,9 @@ private:
+ 	emulated_time opna_pos = 0;
+ 	emulated_time output_pos = 0;
+ 	int last_sync = 0;
++	const bool legacy_output;
++	int64_t legacy_frames = 0;
++	double dc[2] = {};
+ 	int samples_left = 0;
+ 	std::queue<RegWrite> queue;
+ };
+diff --git a/src/fm/makofm.cpp b/src/fm/makofm.cpp
+index 4451943281124cc0749077fd1f6265821e6437a9..8c0dd5a4ed9069934e3d8255894b1ef1cdcefb98 100644
+--- a/src/fm/makofm.cpp
++++ b/src/fm/makofm.cpp
+@@ -43,10 +43,10 @@ const uint8_t PresetFMTone[TONE_DATA_SIZE] = {
+ 
+ } // namespace
+ 
+-MakoFM::MakoFM(std::vector<uint8_t> data) :
++MakoFM::MakoFM(std::vector<uint8_t> data, bool legacy_timer) :
+ 	data(std::move(data)),
+ 	tone_offset(GetWord(0)),
+-	ver(GetWord(2)) {
++	ver(GetWord(2)), legacy_timer(legacy_timer) {
+ 	memset(work, 0, sizeof(work));
+ 	for (int ch = 0; ch < MAKO_MAXCH; ch++) {
+ 		work[ch].Q = 7;
+@@ -77,7 +77,11 @@ void MakoFM::MainLoop() {
+ 			ExecVLFO(ch);
+ 		}
+ 	}
+-	time_ms += 545455.0 / (480.0 * tempo);
++	// Early MAKO counts four YM2203 Timer A overflows per tick.
++	if (legacy_timer)
++		time_ms += (20833 / tempo) * 4.0 * 72.0 * 1000.0 / 3993600.0;
++	else
++		time_ms += 545455.0 / (480.0 * tempo);
+ }
+ 
+ void MakoFM::InitOPNA() {
+diff --git a/src/fm/makofm.h b/src/fm/makofm.h
+index fc3cda7199e296e629abfbeb17966e4ae6e425d1..749d2f35415b6ad7bb0f26b745e554f30b3b52c6 100644
+--- a/src/fm/makofm.h
++++ b/src/fm/makofm.h
+@@ -13,7 +13,7 @@ const int MAKO_MAXCH = 9;
+ // [2] http://mydocuments.g2.xrea.com/html/p6/makop6.html
+ class MakoFM {
+ public:
+-	explicit MakoFM(std::vector<uint8_t> data);
++	explicit MakoFM(std::vector<uint8_t> data, bool legacy_timer = false);
+ 	void MainLoop();
+ 
+ 	double GetTime() const { return time_ms; }
+@@ -120,6 +120,7 @@ private:
+ 	const std::vector<uint8_t> data;
+ 	uint16_t tone_offset;
+ 	uint16_t ver;
++	bool legacy_timer;
+ 
+ 	uint8_t mixer = 0xbf;
+ 	uint8_t hwlfo = 0;
+@@ -129,7 +130,7 @@ private:
+ 
+ 	unsigned part_looped = 0;
+ 	double time_ms = 0;
+-	uint8_t current_mark;
++	uint8_t current_mark = 0;
+ };
+ 
+ #endif // MAKOFM_H_
+diff --git a/src/fm/toushin_music.h b/src/fm/toushin_music.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..382261ce49bd2e53d43a4a425e1e8f913f576e6a
+--- /dev/null
++++ b/src/fm/toushin_music.h
+@@ -0,0 +1,95 @@
++#pragma once
++#include <cstdint>
++#include <vector>
++
++namespace toushin_hint {
++
++// 1991 MAKO.COM stores 64 instruments as columns of four operators.
++// Convert only the parameters read by its YM2203 register writer.
++inline void convert_tone(const uint8_t* src, uint8_t* dst)
++{
++	dst[0] = src[0];
++	dst[1] = src[5] & 15;
++	for (int i = 0; i < 4; ++i) {
++		auto op = dst + 7 + i * 9;
++		op[0] = ((src[42+i] & 7) << 4) | (src[37+i] & 15);
++		op[1] = 127 - src[27+i];
++		op[2] = (src[32+i] << 6) | (31 - src[1+i]);
++		op[3] = 31 - src[6+i];
++		op[4] = 31 - src[11+i];
++		op[5] = ((15 - src[22+i]) << 4) | (15 - src[16+i]);
++	}
++}
++
++// Translate the six flat streams to the block lists used by MakoFM.
++// The score and driver on disk stay untouched.
++inline std::vector<uint8_t> convert(const std::vector<uint8_t>& score, const uint8_t* bank)
++{
++	if (score.size() < 28 || score.size() > 16384 || score[0] || score[1] != 0xa0 ||
++	    score[2] || score[3] || score[4] != 28 || score[5])
++		return {};
++	auto word = [&](int at) { return score[at] | (score[at+1] << 8); };
++	std::vector<uint8_t> out(40 + 6 * 4);
++	auto put = [&](int at, int value) {
++		out[at] = value;
++		out[at+1] = value >> 8;
++	};
++	for (int ch = 0; ch < 6; ++ch) {
++		int p = word(4 + ch * 4);
++		int end = p + word(6 + ch * 4);
++		if (p < 28 || end <= p || end > int(score.size()) || score[end-1] != 0xff)
++			return {};
++		int block = 40 + ch * 4;
++		put(block, out.size());
++		put(block + 2, 0xff00);
++		bool active = false;
++		while (p < end - 1) {
++			if (p + 1 >= end - 1)
++				return {};
++			int op = score[p++], arg = score[p++];
++			if (op < 96 || op == 0x70) {
++				if (arg < 2)
++					return {};
++				active = true;
++				if (op == 0x70) {
++					out.push_back(0); // rest
++				} else {
++					out.push_back(0xf0);
++					out.push_back(op / 12);
++					out.push_back(op % 12 + 1);
++				}
++			} else {
++				switch (op) {
++				case 0xfc: continue; // ignored by this driver, not detune
++				case 0xf2: if (arg > 7) return {}; break;
++				case 0xf4: if (!arg) return {}; break;
++				case 0xf5:
++					arg &= 127;
++					if (arg >= 64 || ch >= 3) return {};
++					break;
++				case 0xf9:
++					if (arg > (ch < 3 ? 127 : 15)) return {};
++					if (ch >= 3) arg *= 8;
++					break;
++				default: return {};
++				}
++				out.push_back(op);
++			}
++			out.push_back(arg);
++		}
++		// Track 22 has a control-only PSG part. Never loop an empty sequence.
++		if (active)
++			put(4 + ch * 4, block);
++		out.push_back(0xff);
++	}
++	if (out.size() > 65535 - 64 * 43)
++		return {};
++	int base = out.size();
++	put(0, base);
++	out.resize(base + 64 * 43);
++	for (int i = 0; i < 64; ++i)
++		convert_tone(bank + i * 51, out.data() + base + i * 43);
++	return out;
++}
++
++} // namespace toushin_hint
+diff --git a/src/generic/mako.cpp b/src/generic/mako.cpp
+index 46e4c379cd8443d66f0c46c243807434c8bf60f3..5817ebbefe0e30a5b9a7210f5f84026f5cd7413f 100644
+--- a/src/generic/mako.cpp
++++ b/src/generic/mako.cpp
+@@ -5,6 +5,8 @@
+ */
+ 
+ #include <memory>
++#include <mutex>
++#include "system35_mixer.h"
+ #include <string>
+ #include <vector>
+ #include <limits.h>
+@@ -13,6 +15,8 @@
+ #include "mako.h"
+ #include "mako_midi.h"
+ #include "music_decoder.h"
++#include "bgm_mp3.h"
++#include "ald_midi.h"
+ #include "fm/mako_ymfm.h"
+ #include "config.h"
+ #include "dri.h"
+@@ -26,10 +30,18 @@ class Music {
+ public:
+ 	// loops: number of times to play; 0 means loop forever.
+ 	Music(const std::string& path, int loops, const SDL_AudioSpec& device_spec)
+-		: decoder(create_music_decoder(path)), loops_(loops)
++		: Music(create_music_decoder(path), loops, device_spec) {}
++	Music(std::unique_ptr<MusicDecoder> source, int loops, const SDL_AudioSpec& device_spec)
++		: decoder(std::move(source)), loops_(loops)
+ 	{
+ 		if (!decoder)
+ 			return;
++		// Reject empty or undecodable files before entering the playback loop.
++		if (decoder->decode(1024).frames <= 0) {
++			decoder.reset();
++			return;
++		}
++		decoder->seek_start();
+ 		const SDL_AudioSpec& src_spec = decoder->spec();
+ 
+ 		stream = SDL_NewAudioStream(src_spec.format, src_spec.channels, src_spec.freq,
+@@ -48,6 +60,7 @@ public:
+ 	}
+ 
+ 	bool is_open() const { return stream != nullptr; }
++	bool has_looped() const { return looped; }
+ 	bool is_playing() const { return playing; }
+ 
+ 	// Called from the audio callback.
+@@ -81,6 +94,7 @@ private:
+ 				SDL_AudioStreamFlush(stream);
+ 				input_finished = true;
+ 			} else {
++				looped = true;
+ 				decoder->seek_start();
+ 			}
+ 			return;
+@@ -97,6 +111,7 @@ private:
+ 	SDL_AudioStream* stream = nullptr;
+ 	int loops_;  // number of times to play, 0 for infinite loop
+ 	bool playing = false;
++	bool looped = false;
+ 	bool input_finished = false;
+ };
+ 
+@@ -113,12 +128,23 @@ const int8_t RANCE42_tracks[] = {2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,1
+ const int8_t DPSALL_tracks[] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4,5,1,2,3,-1};
+ #endif
+ 
++// Both SDL's callback and the SDL_mixer post-mix callback share this lock.
++std::mutex audio_mutex;
++System35Mixer mixer;
++void audio_lock() { audio_mutex.lock(); }
++void audio_unlock() { audio_mutex.unlock(); }
+ SDL_AudioDeviceID g_device;
+ SDL_AudioSpec g_device_spec;
+ 
+ std::unique_ptr<Music> music;
+ std::unique_ptr<MakoYmfm> fm;
+ std::unique_ptr<MAKOMidi> midi;
++std::unique_ptr<AldMidi> ald_midi;
++
++bool use_ald_midi(const GameId& id) {
++	return id.is(GameId::RANCE2_HINT) || id.is(GameId::RANCE3_HINT) ||
++	       id.is(GameId::RANCE4_OPT) || id.is(GameId::TOUSHIN_HINT);
++}
+ 
+ // PCM (sound effect) playback.  pcm_loops is the number of remaining plays,
+ // or -1 for an infinite loop.
+@@ -148,6 +174,7 @@ void mix_pcm(Uint8* out, int len)
+ 
+ void audio_callback(void*, Uint8* stream, int len)
+ {
++	std::lock_guard<std::mutex> guard(audio_mutex);
+ 	SDL_memset(stream, 0, len);
+ 	if (fm) {
+ 		int frames = len / 4;
+@@ -156,16 +183,31 @@ void audio_callback(void*, Uint8* stream, int len)
+ 		SDL_MixAudioFormat(stream, reinterpret_cast<Uint8*>(tmp), AUDIO_S16SYS, len, SDL_MIX_MAXVOLUME);
+ 		SDL_stack_free(tmp);
+ 	}
++	if (ald_midi) {
++		int frames = len / 4;
++		int16_t* tmp = SDL_stack_alloc(int16_t, frames * 2);
++		ald_midi->render(tmp, frames);
++		SDL_MixAudioFormat(stream, reinterpret_cast<Uint8*>(tmp), AUDIO_S16SYS, frames * 4, SDL_MIX_MAXVOLUME);
++		SDL_stack_free(tmp);
++	}
+ 	if (music)
+ 		music->mix(stream, len);
+ 	if (pcm_stream)
+ 		mix_pcm(stream, len);
+ }
+ 
++// SDL_mixer has already rendered its music into the output buffer.
++void post_mix(void*, Uint8* stream, int len)
++{
++	std::vector<Uint8> extra(len);
++	audio_callback(nullptr, extra.data(), len);
++	SDL_MixAudioFormat(stream, extra.data(), AUDIO_S16SYS, len, SDL_MIX_MAXVOLUME);
++}
++
+ } // namespace
+ 
+ MAKO::MAKO(const Config& config, const GameId& game_id) :
+-	use_fm(config.use_fm),
++	use_fm(config.use_fm || game_id.is(GameId::TOUSHIN_HINT)),
+ 	current_music(0),
+ 	next_loop(0),
+ 	game_id(game_id)
+@@ -182,7 +224,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	}
+ #endif
+ 
+-	amus.open("AMUS.DAT");
++	amus.open(game_id.is(GameId::RANCE2_HINT) ? "GMUS.DAT" : "AMUS.DAT");
+ 	awav.open("AWAV.DAT");
+ 	amse.open("AMSE.DAT");
+ 	mda.open("AMUS.MDA");
+@@ -197,11 +239,18 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	want.channels = 2;
+ 	want.samples = 4096;
+ 	want.callback = &audio_callback;
+-	g_device = SDL_OpenAudioDevice(nullptr, 0, &want, &g_device_spec, 0);
++	// System 3.5 uses SDL_mixer for MIDI. Keep the native callback as a
++	// fallback when the optional library or its audio device is unavailable.
++	if (mixer.open(SAMPLE_RATE, post_mix)) {
++		g_device_spec = want;
++		g_device = 1; // presence marker; SDL_mixer owns the device
++	} else {
++		g_device = SDL_OpenAudioDevice(nullptr, 0, &want, &g_device_spec, 0);
++	}
+ 	if (!g_device) {
+ 		WARNING("SDL_OpenAudioDevice failed: %s", SDL_GetError());
+ 		use_fm = false;
+-	} else {
++	} else if (!mixer.active()) {
+ 		SDL_PauseAudioDevice(g_device, 0);
+ 	}
+ 
+@@ -216,8 +265,11 @@ MAKO::~MAKO()
+ 	stop_pcm();
+ 	midi.reset();
+ 
+-	if (g_device)
++	if (mixer.active())
++		mixer.close();
++	else if (g_device)
+ 		SDL_CloseAudioDevice(g_device);
++	g_device = 0;
+ 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
+ }
+ 
+@@ -249,8 +301,63 @@ void MAKO::play_music(int page)
+ 
+ 	stop_music();
+ 
+-	size_t track = page < 100 ? cd_track[page] : 0;
+-	if (track && is_cd_available()) {
++	// Rance 4's second WAV volume contains the recorded BGM at 1000..1041.
++	if (game_id.is(GameId::RANCE4_OPT) && g_device) {
++		auto data = read_rance4_wave_bgm(page);
++		if (!data.empty()) {
++			auto m = std::make_unique<Music>(create_ogg_decoder(std::move(data)), next_loop, g_device_spec);
++			if (m->is_open()) {
++				audio_lock();
++				music = std::move(m);
++				audio_unlock();
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++		}
++	}
++
++	if (use_ald_midi(game_id) && mixer.active()) {
++		auto data = read_ald_midi(page);
++		if (!data.empty() && mixer.play(std::move(data), next_loop)) {
++			current_music = page;
++			next_loop = 0;
++			return;
++		}
++	}
++	if (use_ald_midi(game_id) && g_device) {
++		auto data = read_ald_midi(page);
++		if (!data.empty()) {
++			auto m = std::make_unique<AldMidi>();
++			if (m->open(std::move(data), g_device_spec.freq, next_loop)) {
++				audio_lock();
++				ald_midi = std::move(m);
++				audio_unlock();
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++			WARNING("Cannot initialize FluidSynth; using FM");
++		}
++	}
++
++	if (!use_ald_midi(game_id)) {
++		const std::string mp3_path = find_bgm_mp3(page);
++		if (g_device && !mp3_path.empty()) {
++			auto m = std::make_unique<Music>(mp3_path, next_loop, g_device_spec);
++			if (m->is_open()) {
++				audio_lock();
++				music = std::move(m);
++				audio_unlock();
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++		}
++	}
++
++	size_t track = page > 0 && page < 100 ? cd_track[page] : 0;
++	if (!use_ald_midi(game_id) && track && is_cd_available()) {
+ 		if (track >= playlist.size() || !playlist[track])
+ 			return;
+ 		const char* file = playlist[track];
+@@ -265,17 +372,17 @@ void MAKO::play_music(int page)
+ 		auto m = std::make_unique<Music>(file, next_loop, g_device_spec);
+ 		if (!m->is_open())
+ 			return;
+-		SDL_LockAudioDevice(g_device);
++		audio_lock();
+ 		music = std::move(m);
+-		SDL_UnlockAudioDevice(g_device);
+-	} else if (use_fm) {
+-		std::vector<uint8_t> data = amus.load(page);
++		audio_unlock();
++	} else if (use_fm || use_ald_midi(game_id)) {
++		std::vector<uint8_t> data = amus.load_fm(game_id, page);
+ 		if (data.empty())
+ 			return;
+-		auto f = std::make_unique<MakoYmfm>(SAMPLE_RATE, std::move(data));
+-		SDL_LockAudioDevice(g_device);
++		auto f = std::make_unique<MakoYmfm>(SAMPLE_RATE, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
++		audio_lock();
+ 		fm = std::move(f);
+-		SDL_UnlockAudioDevice(g_device);
++		audio_unlock();
+ 	} else if (midi->is_available()) {
+ 		if (!midi->play(game_id, amus, mda, page, next_loop))
+ 			return;
+@@ -286,11 +393,13 @@ void MAKO::play_music(int page)
+ 
+ void MAKO::stop_music()
+ {
+-	if (music || fm) {
+-		SDL_LockAudioDevice(g_device);
++	if (mixer.active()) mixer.stop();
++	if (music || fm || ald_midi) {
++		audio_lock();
++		std::unique_ptr<AldMidi> old_ald = std::move(ald_midi);
+ 		std::unique_ptr<Music> old_music = std::move(music);
+ 		std::unique_ptr<MakoYmfm> old_fm = std::move(fm);
+-		SDL_UnlockAudioDevice(g_device);
++		audio_unlock();
+ 		// old_music/old_fm are destroyed here, outside the lock.
+ 	}
+ 	if (midi->is_available())
+@@ -300,19 +409,25 @@ void MAKO::stop_music()
+ 
+ bool MAKO::check_music()
+ {
+-	SDL_LockAudioDevice(g_device);
++	if (mixer.active() && mixer.has_music()) return mixer.playing();
++	audio_lock();
++	if (ald_midi) {
++		bool playing = !ald_midi->has_looped();
++		audio_unlock();
++		return playing;
++	}
+ 	if (fm) {
+ 		int mark, loop;
+ 		fm->get_mark(&mark, &loop);
+-		SDL_UnlockAudioDevice(g_device);
++		audio_unlock();
+ 		return !loop;
+ 	}
+ 	if (music) {
+-		bool playing = music->is_playing();
+-		SDL_UnlockAudioDevice(g_device);
++		bool playing = music->is_playing() && !music->has_looped();
++		audio_unlock();
+ 		return playing;
+ 	}
+-	SDL_UnlockAudioDevice(g_device);
++	audio_unlock();
+ 	return midi->is_playing();
+ }
+ 
+@@ -377,13 +492,26 @@ void MAKO::select_sound(BGMDevice dev)
+ 
+ void MAKO::get_mark(int* mark, int* loop)
+ {
+-	SDL_LockAudioDevice(g_device);
++	if (mixer.active() && mixer.has_music()) { *mark = 0; *loop = mixer.playing() ? 0 : 1; return; }
++	audio_lock();
++	if (ald_midi) {
++		*mark = 0;
++		*loop = ald_midi->has_looped() ? 1 : 0;
++		audio_unlock();
++		return;
++	}
+ 	if (fm) {
+ 		fm->get_mark(mark, loop);
+-		SDL_UnlockAudioDevice(g_device);
++		audio_unlock();
++		return;
++	}
++	if (music) {
++		*mark = 0;
++		*loop = music->has_looped() ? 1 : 0;
++		audio_unlock();
+ 		return;
+ 	}
+-	SDL_UnlockAudioDevice(g_device);
++	audio_unlock();
+ 	midi->get_mark(mark, loop);
+ }
+ 
+@@ -426,22 +554,22 @@ void MAKO::play_pcm(int page, int loops)
+ 		WARNING("SDL_NewAudioStream failed: %s", SDL_GetError());
+ 		return;
+ 	}
+-	SDL_LockAudioDevice(g_device);
++	audio_lock();
+ 	pcm_stream = stream;
+ 	pcm_src = std::move(src);
+ 	pcm_loops = loops ? loops : -1;
+ 	pcm_input_finished = false;
+-	SDL_UnlockAudioDevice(g_device);
++	audio_unlock();
+ }
+ 
+ void MAKO::stop_pcm()
+ {
+-	SDL_LockAudioDevice(g_device);
++	audio_lock();
+ 	SDL_AudioStream* old = pcm_stream;
+ 	pcm_stream = nullptr;
+ 	pcm_src.clear();
+ 	pcm_input_finished = false;
+-	SDL_UnlockAudioDevice(g_device);
++	audio_unlock();
+ 	if (old)
+ 		SDL_FreeAudioStream(old);
+ }
+@@ -449,10 +577,10 @@ void MAKO::stop_pcm()
+ bool MAKO::check_pcm()
+ {
+ 	// 再生中でtrue
+-	SDL_LockAudioDevice(g_device);
++	audio_lock();
+ 	bool playing = pcm_stream &&
+ 		(!pcm_input_finished || SDL_AudioStreamAvailable(pcm_stream) > 0);
+-	SDL_UnlockAudioDevice(g_device);
++	audio_unlock();
+ 	return playing;
+ }
+ 
+diff --git a/src/generic/mako_sdl3.cpp b/src/generic/mako_sdl3.cpp
+index 5ad74475c7bb3e39b4c65e6d4b6512c5c210f99a..42cd66aa5ecd900ecf0aa8d9de41f47c921b394f 100644
+--- a/src/generic/mako_sdl3.cpp
++++ b/src/generic/mako_sdl3.cpp
+@@ -13,6 +13,8 @@
+ #include "mako.h"
+ #include "mako_midi.h"
+ #include "music_decoder.h"
++#include "bgm_mp3.h"
++#include "ald_midi.h"
+ #include "fm/mako_ymfm.h"
+ #include "config.h"
+ #include "dri.h"
+@@ -26,10 +28,18 @@ class Music {
+ public:
+ 	// loops: number of times to play; 0 means loop forever.
+ 	Music(SDL_AudioDeviceID device, const std::string& path, int loops)
+-		: decoder(create_music_decoder(path)), loops_(loops)
++		: Music(device, create_music_decoder(path), loops) {}
++	Music(SDL_AudioDeviceID device, std::unique_ptr<MusicDecoder> source, int loops)
++		: decoder(std::move(source)), loops_(loops)
+ 	{
+ 		if (!decoder)
+ 			return;
++		// Reject empty or undecodable files before entering the playback loop.
++		if (decoder->decode(1024).frames <= 0) {
++			decoder.reset();
++			return;
++		}
++		decoder->seek_start();
+ 		const SDL_AudioSpec& src_spec = decoder->spec();
+ 		SDL_AudioSpec device_spec;
+ 		SDL_GetAudioDeviceFormat(device, &device_spec, nullptr);
+@@ -52,6 +62,12 @@ public:
+ 	}
+ 
+ 	bool is_open() const { return stream != nullptr; }
++	bool has_looped() const {
++		SDL_LockAudioStream(stream);
++		bool result = looped;
++		SDL_UnlockAudioStream(stream);
++		return result;
++	}
+ 
+ 	bool is_playing() const
+ 	{
+@@ -85,6 +101,7 @@ private:
+ 				SDL_FlushAudioStream(stream);
+ 				input_finished = true;
+ 			} else {
++				looped = true;
+ 				decoder->seek_start();
+ 			}
+ 			return;
+@@ -101,6 +118,7 @@ private:
+ 	SDL_AudioStream* stream = nullptr;
+ 	int loops_;  // number of times to play, 0 for infinite loop
+ 	bool playing = false;
++	bool looped = false;
+ 	bool input_finished = false;
+ };
+ 
+@@ -117,8 +135,8 @@ const int8_t DPSALL_tracks[] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 
+ class FmStream {
+ public:
+-	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data)
+-		: FmStream(device, std::move(data), device_format(device)) {}
++	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, bool legacy_timer)
++		: FmStream(device, std::move(data), device_format(device), legacy_timer) {}
+ 	~FmStream() { SDL_DestroyAudioStream(stream); }  // unbinds and stops fill()
+ 
+ 	// FM music keeps playing until every channel has looped.
+@@ -131,8 +149,8 @@ public:
+ 	}
+ 
+ private:
+-	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, const SDL_AudioSpec& device_spec)
+-		: ymfm(device_spec.freq, std::move(data))
++	FmStream(SDL_AudioDeviceID device, std::vector<uint8_t> data, const SDL_AudioSpec& device_spec, bool legacy_timer)
++		: ymfm(device_spec.freq, std::move(data), legacy_timer)
+ 	{
+ 		SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 2, device_spec.freq };
+ 		stream = SDL_CreateAudioStream(&src_spec, &device_spec);
+@@ -170,6 +188,46 @@ SDL_AudioDeviceID g_device;
+ std::unique_ptr<Music> music;
+ std::unique_ptr<FmStream> fm;
+ std::unique_ptr<MAKOMidi> midi;
++// FluidSynth is rendered at the device rate into its own SDL stream.
++class AldMidiStream {
++public:
++	AldMidi synth;
++	SDL_AudioStream* stream = nullptr;
++	bool open(std::vector<uint8_t> data, SDL_AudioDeviceID device, int loops) {
++		SDL_AudioSpec output;
++		if (!SDL_GetAudioDeviceFormat(device, &output, nullptr)) return false;
++		if (!synth.open(std::move(data), output.freq, loops)) return false;
++		SDL_AudioSpec input = {};
++		input.freq = output.freq;
++		input.format = SDL_AUDIO_S16;
++		input.channels = 2;
++		stream = SDL_CreateAudioStream(&input, &output);
++		if (!stream) return false;
++		SDL_SetAudioStreamGetCallback(stream, [](void* self, SDL_AudioStream* stream, int amount, int) {
++			auto* obj = static_cast<AldMidiStream*>(self);
++			while (amount > 0) {
++				int16_t buf[2048];
++				int frames = std::min(1024, (amount + 3) / 4);
++				obj->synth.render(buf, frames);
++				if (!SDL_PutAudioStreamData(stream, buf, frames * 4)) break;
++				amount -= frames * 4;
++			}
++		}, this);
++		return SDL_BindAudioStream(device, stream);
++	}
++	~AldMidiStream() { if (stream) SDL_DestroyAudioStream(stream); }
++	bool looped() {
++		SDL_LockAudioStream(stream);
++		bool result = synth.has_looped();
++		SDL_UnlockAudioStream(stream);
++		return result;
++	}
++};
++std::unique_ptr<AldMidiStream> ald_midi;
++bool use_ald_midi(const GameId& id) {
++	return id.is(GameId::RANCE2_HINT) || id.is(GameId::RANCE3_HINT) ||
++	       id.is(GameId::RANCE4_OPT) || id.is(GameId::TOUSHIN_HINT);
++}
+ 
+ // PCM playback.  pcm_loops is the number of remaining plays, or -1 for an
+ // infinite loop.  pcm_stream's get-callback re-feeds pcm_src.
+@@ -195,7 +253,7 @@ void SDLCALL pcm_audio_callback(void*, SDL_AudioStream* stream, int additional_a
+ } // namespace
+ 
+ MAKO::MAKO(const Config& config, const GameId& game_id) :
+-	use_fm(config.use_fm),
++	use_fm(config.use_fm || game_id.is(GameId::TOUSHIN_HINT)),
+ 	current_music(0),
+ 	next_loop(0),
+ 	game_id(game_id)
+@@ -212,7 +270,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
+ 	}
+ #endif
+ 
+-	amus.open("AMUS.DAT");
++	amus.open(game_id.is(GameId::RANCE2_HINT) ? "GMUS.DAT" : "AMUS.DAT");
+ 	awav.open("AWAV.DAT");
+ 	amse.open("AMSE.DAT");
+ 	mda.open("AMUS.MDA");
+@@ -268,8 +326,48 @@ void MAKO::play_music(int page)
+ 
+ 	stop_music();
+ 
+-	size_t track = page < 100 ? cd_track[page] : 0;
+-	if (track && is_cd_available()) {
++	if (game_id.is(GameId::RANCE4_OPT) && g_device) {
++		auto data = read_rance4_wave_bgm(page);
++		if (!data.empty()) {
++			auto m = std::make_unique<Music>(g_device, create_ogg_decoder(std::move(data)), next_loop);
++			if (m->is_open()) {
++				music = std::move(m);
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++		}
++	}
++
++	if (use_ald_midi(game_id) && g_device) {
++		auto data = read_ald_midi(page);
++		if (!data.empty()) {
++			auto m = std::make_unique<AldMidiStream>();
++			if (m->open(std::move(data), g_device, next_loop)) {
++				ald_midi = std::move(m);
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++			WARNING("Cannot initialize FluidSynth; using FM");
++		}
++	}
++
++	if (!use_ald_midi(game_id)) {
++		const std::string mp3_path = find_bgm_mp3(page);
++		if (g_device && !mp3_path.empty()) {
++			auto m = std::make_unique<Music>(g_device, mp3_path, next_loop);
++			if (m->is_open()) {
++				music = std::move(m);
++				current_music = page;
++				next_loop = 0;
++				return;
++			}
++		}
++	}
++
++	size_t track = page > 0 && page < 100 ? cd_track[page] : 0;
++	if (!use_ald_midi(game_id) && track && is_cd_available()) {
+ 		if (track >= playlist.size() || !playlist[track])
+ 			return;
+ 		const char* file = playlist[track];
+@@ -286,11 +384,11 @@ void MAKO::play_music(int page)
+ 			music.reset();
+ 			return;
+ 		}
+-	} else if (use_fm) {
+-		std::vector<uint8_t> data = amus.load(page);
++	} else if (use_fm || use_ald_midi(game_id)) {
++		std::vector<uint8_t> data = amus.load_fm(game_id, page);
+ 		if (data.empty())
+ 			return;
+-		fm = std::make_unique<FmStream>(g_device, std::move(data));
++		fm = std::make_unique<FmStream>(g_device, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
+ 	} else if (midi->is_available()) {
+ 		if (!midi->play(game_id, amus, mda, page, next_loop))
+ 			return;
+@@ -301,6 +399,7 @@ void MAKO::play_music(int page)
+ 
+ void MAKO::stop_music()
+ {
++	ald_midi.reset();
+ 	music.reset();
+ 	fm.reset();
+ 	if (midi->is_available())
+@@ -310,10 +409,11 @@ void MAKO::stop_music()
+ 
+ bool MAKO::check_music()
+ {
++	if (ald_midi) return !ald_midi->looped();
+ 	if (fm)
+ 		return fm->is_playing();
+ 	if (music)
+-		return music->is_playing();
++		return music->is_playing() && !music->has_looped();
+ 	return midi->is_playing();
+ }
+ 
+@@ -376,10 +476,16 @@ void MAKO::select_sound(BGMDevice dev)
+ 
+ void MAKO::get_mark(int* mark, int* loop)
+ {
++	if (ald_midi) { *mark = 0; *loop = ald_midi->looped() ? 1 : 0; return; }
+ 	if (fm) {
+ 		fm->get_mark(mark, loop);
+ 		return;
+ 	}
++	if (music) {
++		*mark = 0;
++		*loop = music->has_looped() ? 1 : 0;
++		return;
++	}
+ 	midi->get_mark(mark, loop);
+ }
+ 
+diff --git a/src/sys/ags.cpp b/src/sys/ags.cpp
+index 217f0a424988f98cddab294fdcb036f1f5e5879c..3432b334164b7475260d4f70586cd699354ee7d2 100644
+--- a/src/sys/ags.cpp
++++ b/src/sys/ags.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "ags.h"
+ #include <ctype.h>
++#include <algorithm>
+ #include <string.h>
+ #include "game_id.h"
+ #include "config.h"
+@@ -79,6 +80,10 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
+ 	}
+ 	hFont16 = ttf::OpenFontIO(rw_font, 16);
+ 	sdl::SeekIO(rw_font, 0, SEEK_SET);
++	hFont20 = ttf::OpenFontIO(rw_font, 20);
++	sdl::SeekIO(rw_font, 0, SEEK_SET);
++	hFont22 = ttf::OpenFontIO(rw_font, 22);
++	sdl::SeekIO(rw_font, 0, SEEK_SET);
+ 	hFont24 = ttf::OpenFontIO(rw_font, 24);
+ 	sdl::SeekIO(rw_font, 0, SEEK_SET);
+ 	hFont32 = ttf::OpenFontIO(rw_font, 32);
+@@ -86,7 +91,7 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
+ 	hFont48 = ttf::OpenFontIO(rw_font, 48);
+ 	sdl::SeekIO(rw_font, 0, SEEK_SET);
+ 	hFont64 = ttf::OpenFontIO(rw_font, 64);
+-	if (!hFont16 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
++	if (!hFont16 || !hFont20 || !hFont22 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
+ 		sys_error("Cannot open font: %s", SDL_GetError());
+ 	}
+ 	if (config.no_antialias)
+@@ -117,7 +122,7 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
+ 
+ 	// SYSTEM3 初期化
+ 
+-	acg.open("ACG.DAT");
++	acg.open(game_id.is(GameId::RANCE2_HINT) ? "GCG.DAT" : "ACG.DAT");
+ 
+ 	// パレット
+ 	program_palette = sdl::CreatePalette(256);
+@@ -206,6 +211,8 @@ AGS::~AGS()
+ 	// フォント開放
+ 	if (rw_font) {
+ 		TTF_CloseFont(hFont16);
++		TTF_CloseFont(hFont20);
++		TTF_CloseFont(hFont22);
+ 		TTF_CloseFont(hFont24);
+ 		TTF_CloseFont(hFont32);
+ 		TTF_CloseFont(hFont48);
+@@ -273,7 +280,22 @@ void AGS::update_screen()
+ 	if (!SDL_RectEmpty(&dirty_rect)) {
+ 		SDL_Surface *sf;
+ 		SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf);
+-		SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
++		if (game_id.is(GameId::RANCE4_OPT) && fade_level) {
++			// AGS_16.COM changes each four-bit RGB component by one per
++			// stage. Preserve the logical palette for future CG blits.
++			SDL_Color original[256], faded[256];
++			memcpy(original, screen_palette->colors, sizeof(original));
++			int offset = fade_color ? fade_level : -fade_level;
++			for (int i = 0; i < 256; ++i) {
++				auto adjust = [&](int value) { return static_cast<uint8_t>(std::clamp(value + offset, 0, 255)); };
++				faded[i] = {adjust(original[i].r), adjust(original[i].g), adjust(original[i].b), original[i].a};
++			}
++			SDL_SetPaletteColors(screen_palette, faded, 0, 256);
++			SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
++			SDL_SetPaletteColors(screen_palette, original, 0, 256);
++		} else {
++			SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
++		}
+ 		SDL_UnlockTexture(sdlTexture);
+ 		dirty_rect = {};
+ 	}
+@@ -290,7 +312,7 @@ void AGS::update_screen()
+ 	}
+ 	sdl::RenderTexture(g_renderer, sdlTexture, &src, &dest);
+ 
+-	if (fade_level) {
++	if (fade_level && !game_id.is(GameId::RANCE4_OPT)) {
+ 		SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND);
+ 		SDL_SetRenderDrawColor(g_renderer, fade_color, fade_color, fade_color, fade_level);
+ 		SDL_RenderFillRect(g_renderer, NULL);
+diff --git a/src/sys/ags.h b/src/sys/ags.h
+index 60ed1fcdb437e498200ac885dde3833e6f7537ed..f59d96c17b22dbc8eea186ca5282e9af89ddafa5 100644
+--- a/src/sys/ags.h
++++ b/src/sys/ags.h
+@@ -67,10 +67,15 @@ public:
+ 
+ 	// palette
+ 	void set_palette(int index, uint8_t r, uint8_t g, uint8_t b);
++	uint8_t palette_color(int r, int g, int b) { return nearest_color(r, g, b); }
+ 	std::vector<uint32_t> get_screen_palette() const;
+ 	bool is_faded() const { return fade_level != 0; }
+ 	void set_fade_color(bool white) { fade_color = white ? 255 : 0; }
+-	void set_fade_level(int level) { fade_level = level; }
++	void set_fade_level(int level) {
++		fade_level = level;
++		if (game_id.is(GameId::RANCE4_OPT))
++			invalidate_screen(0, 0, screen_width, screen_height);
++	}
+ 
+ 	// draw
+ 	uint8 get_pixel(ScreenId dest, int x, int y) const { return vram[dest][y][x]; }
+@@ -138,6 +143,8 @@ private:
+ 	// font
+ 	sdl::IOStream* rw_font;
+ 	TTF_Font* hFont16;
++	TTF_Font* hFont20;
++	TTF_Font* hFont22;
+ 	TTF_Font* hFont24;
+ 	TTF_Font* hFont32;
+ 	TTF_Font* hFont48;
+diff --git a/src/sys/ags_draw.cpp b/src/sys/ags_draw.cpp
+index 3b6f435b2573af8b971b3c1ce452a98ab6709c12..a301dbd392ede79be7cc058198790801b98606ff 100644
+--- a/src/sys/ags_draw.cpp
++++ b/src/sys/ags_draw.cpp
+@@ -113,7 +113,30 @@ void AGS::blit_cg(ScreenId dest, CG& cg, const SDL_Rect* src, int dx, int dy)
+ 	if (!cg.surface())
+ 		return;
+ 	SDL_Rect dstrect = { dx, dy, src ? src->w : cg.width(), src ? src->h : cg.height() };
+-	SDL_BlitSurface(cg.surface(), src, hBmpScreen[dest], &dstrect);
++	if (game_id.is(GameId::RANCE4_OPT)) {
++		// PC-98 VRAM copies indices directly, even when the saved surface
++		// has a different palette from the current display palette.
++		SDL_Surface* source = cg.surface();
++		SDL_Surface* target = hBmpScreen[dest];
++		SDL_Rect region = src ? *src : SDL_Rect{0, 0, source->w, source->h};
++		Uint32 key = 0;
++		bool transparent = sdl::SurfaceHasColorKey(source) && sdl::GetSurfaceColorKey(source, &key);
++		for (int y = 0; y < region.h; ++y) {
++			if (region.y + y < 0 || region.y + y >= source->h || dy + y < 0 || dy + y >= target->h)
++				continue;
++			const uint8* from = surface_line(source, region.y + y);
++			uint8* to = surface_line(target, dy + y);
++			for (int x = 0; x < region.w; ++x) {
++				if (region.x + x < 0 || region.x + x >= source->w || dx + x < 0 || dx + x >= target->w)
++					continue;
++				uint8 pixel = from[region.x + x];
++				if (!transparent || pixel != key)
++					to[dx + x] = pixel;
++			}
++		}
++	} else {
++		SDL_BlitSurface(cg.surface(), src, hBmpScreen[dest], &dstrect);
++	}
+ 	if (dest == SCREEN_FRONT) {
+ 		invalidate_screen(dstrect.x, dstrect.y, dstrect.w, dstrect.h);
+ 	}
+diff --git a/src/sys/ags_text.cpp b/src/sys/ags_text.cpp
+index 529011ea1084f47149bbb132ee157bec036be19d..6e61c25dff7612afda1d5913d75f2891c227ee5c 100644
+--- a/src/sys/ags_text.cpp
++++ b/src/sys/ags_text.cpp
+@@ -25,6 +25,8 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
+ 	TTF_Font* font = NULL;
+ 	switch (font_size) {
+ 	case 16: font = hFont16; break;
++	case 20: font = hFont20; break;
++	case 22: font = hFont22; break;
+ 	case 24: font = hFont24; break;
+ 	case 32: font = hFont32; break;
+ 	case 48: font = hFont48; break;
+diff --git a/src/sys/ags_vsp.cpp b/src/sys/ags_vsp.cpp
+index d2cd1bc30c248f9d2cf48e675e50408ab686969e..68b16322515100475dfeff0a2113e73f8a71edab 100644
+--- a/src/sys/ags_vsp.cpp
++++ b/src/sys/ags_vsp.cpp
+@@ -35,13 +35,15 @@ CG AGS::load_vsp(const std::vector<uint8_t>& data, bool set_palette, int transpa
+ 	int ey = data[6] | (data[7] << 8);
+ 	int width = ex - sx;
+ 	int height = ey - sy;
+-	uint8 base = (data[9] & 0x0f) << 4;
++	// AGS_16.COM writes the sixteen VSP colors to hardware entries
++	// 0..15. The header bank is not a separate hardware palette here.
++	uint8 base = game_id.is(GameId::RANCE4_OPT) ? 0 : (data[9] & 0x0f) << 4;
+ 
+ 	// Zコマンドの処理
+ 	if (game_id.is(GameId::AMBIVALENZ_FD) || game_id.is(GameId::AMBIVALENZ_CD)) {
+ 		// Z 0,numを無視する
+ 	} else {
+-		if(palette_bank != -1) {
++		if(palette_bank != -1 && !game_id.is(GameId::RANCE4_OPT)) {
+ 			base = (palette_bank & 0x0f) << 4;
+ 		}
+ 	}
+diff --git a/src/sys/ald_midi.h b/src/sys/ald_midi.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..62af7afd28e731a0c1d9d62ec2238be6d77382f7
+--- /dev/null
++++ b/src/sys/ald_midi.h
+@@ -0,0 +1,173 @@
++// Optional System 3.5 MIDI archives and FluidSynth playback.
++#pragma once
++
++#include <algorithm>
++#include <cctype>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <vector>
++#include "sdl_compat.h"
++
++inline std::vector<uint8_t> read_ald_entry(size_t index, char type)
++{
++	auto upper = [](std::string s) {
++		for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++		return s;
++	};
++	std::filesystem::path archive;
++	std::error_code ec;
++	auto scan = [&](const std::filesystem::path& dir) {
++		std::vector<std::filesystem::path> candidates;
++		for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
++			auto name = upper(it->path().filename().u8string());
++			if (it->is_regular_file(ec) && name.size() >= 6 &&
++			    name.compare(name.size() - 6, 6, std::string(1, type) + "A.ALD") == 0)
++				candidates.push_back(it->path());
++		}
++		std::sort(candidates.begin(), candidates.end());
++		if (!candidates.empty()) archive = candidates.front();
++	};
++	scan(".");
++	if (archive.empty()) return {};
++	// Read only the tables and the requested entry. A WAV volume can be large.
++	auto read_at = [](const std::filesystem::path& path, size_t pos, size_t count) {
++		std::ifstream f(path, std::ios::binary | std::ios::ate);
++		if (!f) return std::vector<uint8_t>{};
++		auto length = f.tellg();
++		if (length < 0 || pos > static_cast<size_t>(length) ||
++		    count > static_cast<size_t>(length) - pos) return std::vector<uint8_t>{};
++		std::vector<uint8_t> bytes(count);
++		f.seekg(static_cast<std::streamoff>(pos));
++		if (!f.read(reinterpret_cast<char*>(bytes.data()), count)) return std::vector<uint8_t>{};
++		return bytes;
++	};
++	auto u = [](const std::vector<uint8_t>& b, size_t p, int n) -> size_t {
++		if (p > b.size() || static_cast<size_t>(n) > b.size() - p) return 0;
++		size_t v = 0;
++		for (int k = 0; k < n; ++k) v |= size_t(b[p+k]) << (8*k);
++		return v;
++	};
++	auto hdr = read_at(archive, 0, 6);
++	size_t links = u(hdr, 0, 3) * 256, end = u(hdr, 3, 3) * 256;
++	if (links < 256 || end <= links || index >= (end-links)/3) return {};
++	auto link = read_at(archive, links + index*3, 3);
++	if (link.size() != 3) return {};
++	unsigned volume = link[0];
++	size_t offset_index = u(link, 1, 2);
++	if (!volume || volume > 26 || offset_index >= links/3) return {};
++	if (volume != 1) {
++		std::string name = archive.filename().u8string();
++		name[name.size()-5] = static_cast<char>('A' + volume - 1);
++		archive = archive.parent_path() / std::filesystem::u8path(name);
++		if (!std::filesystem::exists(archive, ec)) {
++			name[name.size()-5] = static_cast<char>('a' + volume - 1);
++			archive = archive.parent_path() / std::filesystem::u8path(name);
++		}
++	}
++	auto offset_bytes = read_at(archive, offset_index*3, 3);
++	size_t offset = u(offset_bytes, 0, 3) * 256;
++	if (!offset) return {};
++	auto entry_header = read_at(archive, offset, 8);
++	size_t header = u(entry_header, 0, 4), size = u(entry_header, 4, 4);
++	if (header < 8 || header > 65536 || !size) return {};
++	return read_at(archive, offset + header, size);
++}
++
++inline std::vector<uint8_t> read_ald_midi(int page) {
++	if (page <= 0) return {};
++	auto data = read_ald_entry(static_cast<size_t>(page - 1), 'M');
++	if (data.size() < 14 || !std::equal(data.begin(), data.begin()+4, "MThd")) return {};
++	return data;
++}
++
++inline std::vector<uint8_t> read_rance4_wave_bgm(int page) {
++	if (page < 1 || page > 42) return {};
++	auto data = read_ald_entry(999 + page, 'W');
++	if (data.size() < 4 || !std::equal(data.begin(), data.begin()+4, "OggS")) return {};
++	return data;
++}
++
++class AldMidi {
++	// FluidSynth is optional at runtime. SDL loads it without build-time headers.
++	// GObject retains registered types across songs. Keep their module loaded
++	// until process exit, even after the last player has been destroyed.
++	inline static decltype(SDL_LoadObject("")) lib = nullptr;
++	void *settings = nullptr, *synth = nullptr, *player = nullptr;
++	std::vector<uint8_t> data;
++	int previous_tick = 0;
++	bool looped = false;
++	using Fn = void*;
++	Fn (*new_settings)() = nullptr;
++	int (*setnum)(Fn,const char*,double) = nullptr;
++	int (*setstr)(Fn,const char*,const char*) = nullptr;
++	Fn (*new_synth)(Fn) = nullptr;
++	int (*sfload)(Fn,const char*,int) = nullptr;
++	Fn (*new_player)(Fn) = nullptr;
++	int (*add_mem)(Fn,const void*,size_t) = nullptr;
++	int (*set_loop)(Fn,int) = nullptr;
++	int (*play)(Fn) = nullptr;
++	int (*stop)(Fn) = nullptr;
++	int (*tick)(Fn) = nullptr;
++	int (*status)(Fn) = nullptr;
++	int (*write)(Fn,int,void*,int,int,void*,int,int) = nullptr;
++	void (*del_player)(Fn) = nullptr;
++	void (*del_synth)(Fn) = nullptr;
++	void (*del_settings)(Fn) = nullptr;
++	template<class T> bool bind(T& target, const char* name) {
++		target = reinterpret_cast<T>(SDL_LoadFunction(lib, name));
++		return target != nullptr;
++	}
++public:
++	~AldMidi() {
++		if (player) { if (stop) stop(player); del_player(player); }
++		if (synth) del_synth(synth);
++		if (settings) del_settings(settings);
++	}
++	bool open(std::vector<uint8_t> midi, int rate, int loops) {
++		data = std::move(midi);
++		if (data.empty()) return false;
++		if (!lib) for (const char* name : {"libfluidsynth.so.3", "libfluidsynth.so", "libfluidsynth.dylib", "libfluidsynth-3.dll"}) {
++			lib = SDL_LoadObject(name);
++			if (lib) break;
++		}
++		if (!lib) return false;
++		if (!bind(new_settings,"new_fluid_settings") || !bind(setnum,"fluid_settings_setnum") ||
++		    !bind(setstr,"fluid_settings_setstr") || !bind(new_synth,"new_fluid_synth") ||
++		    !bind(sfload,"fluid_synth_sfload") || !bind(new_player,"new_fluid_player") ||
++		    !bind(add_mem,"fluid_player_add_mem") || !bind(set_loop,"fluid_player_set_loop") ||
++		    !bind(play,"fluid_player_play") || !bind(stop,"fluid_player_stop") ||
++		    !bind(tick,"fluid_player_get_current_tick") || !bind(status,"fluid_player_get_status") ||
++		    !bind(write,"fluid_synth_write_s16") || !bind(del_player,"delete_fluid_player") ||
++		    !bind(del_synth,"delete_fluid_synth") || !bind(del_settings,"delete_fluid_settings")) return false;
++		settings = new_settings();
++		if (!settings) return false;
++		setnum(settings, "synth.sample-rate", rate);
++		setstr(settings, "player.timing-source", "sample");
++		synth = new_synth(settings);
++		if (!synth) return false;
++		bool loaded = false;
++		const char* custom = SDL_getenv("SYSTEM3KAI_SOUNDFONT");
++		for (const char* path : {custom, "soundfont.sf2", "/usr/share/sounds/sf2/default-GM.sf2",
++		                         "/usr/share/sounds/sf2/TimGM6mb.sf2", "/usr/share/soundfonts/default.sf2"}) {
++			if (!path || !*path) continue;
++			std::ifstream file(path, std::ios::binary);
++			if (file && sfload(synth, path, 1) >= 0) { loaded = true; break; }
++		}
++		if (!loaded) return false;
++		player = new_player(synth);
++		if (!player || add_mem(player, data.data(), data.size()) != 0) return false;
++		set_loop(player, loops > 0 ? loops-1 : -1);
++		return play(player) == 0;
++	}
++	// Called only while the audio device is locked or from its callback.
++	void render(int16_t* out, int frames) {
++		write(synth, frames, out, 0, 2, out, 1, 2);
++		int t = tick(player);
++		if (t < previous_tick) looped = true;
++		previous_tick = t;
++		if (status(player) == 3) looped = true;
++	}
++	bool has_looped() const { return looped; }
++};
+diff --git a/src/sys/bgm_mp3.h b/src/sys/bgm_mp3.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f64da31d3b1bd9289893021bb3d8ca2eb017237e
+--- /dev/null
++++ b/src/sys/bgm_mp3.h
+@@ -0,0 +1,49 @@
++// Locate optional per-game MP3 files in the game's BGM directory.
++#pragma once
++
++#include <algorithm>
++#include <cctype>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++inline std::string find_bgm_mp3(int page)
++{
++	if (page <= 0) return {};
++	std::string number = std::to_string(page);
++	std::string padded = number.size() < 2 ? "0" + number : number;
++	auto lower = [](std::string s) {
++		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++		return s;
++	};
++	for (const char* dir : {"BGM", "bgm"}) {
++		std::error_code ec;
++		std::vector<std::pair<int, std::string>> matches;
++		for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
++			if (!it->is_regular_file(ec)) { ec.clear(); continue; }
++			const auto& path = it->path();
++			if (lower(path.extension().string()) != ".mp3") continue;
++			std::string stem = lower(path.stem().u8string());
++			int priority = 99;
++			if (stem == padded) priority = 0;
++			else if (stem == number) priority = 1;
++			else if (stem == "track" + padded || stem == "track" + number) priority = 2;
++			else if (stem.size() > padded.size() &&
++			         stem.compare(stem.size() - padded.size(), padded.size(), padded) == 0 &&
++			         stem[stem.size() - padded.size() - 1] == '_') priority = 3;
++			if (priority < 99) matches.emplace_back(priority, path.u8string());
++		}
++		if (!matches.empty()) {
++			std::sort(matches.begin(), matches.end());
++			return matches.front().second;
++		}
++	}
++	return {};
++}
++
++// Rance 2 Hint Disc contains additional songs before the Rance 2 set.
++// The supplied TrackNN files correspond to the latter set (pages 16..35).
++inline int rance2_hint_bgm_track(int page)
++{
++	return page >= 16 && page <= 35 ? page - 15 : 0;
++}
+diff --git a/src/sys/dri.cpp b/src/sys/dri.cpp
+index d56767ac04a38bb361d9c7c898fa19771af2ec71..90ccffff99bf75d43eac3a08b96f2b91aa56e017 100644
+--- a/src/sys/dri.cpp
++++ b/src/sys/dri.cpp
+@@ -5,7 +5,9 @@
+ */
+ 
+ #include "dri.h"
++#include "fm/toushin_music.h"
+ #include <memory>
++#include <set>
+ #include <string.h>
+ #include "game_id.h"
+ #include "fileio.h"
+@@ -30,7 +32,7 @@ void Dri::open(const char* file_name)
+ 
+ std::vector<uint8> Dri::load(int page)
+ {
+-	if (static_cast<size_t>(page) >= link_table.size() / 2)
++	if (page <= 0 || static_cast<size_t>(page) >= link_table.size() / 2)
+ 		return {};
+ 
+ 	int disk_index = link_table[(page - 1) * 2];
+@@ -40,8 +42,14 @@ std::vector<uint8> Dri::load(int page)
+ 
+ 	fname[0] = 'A' + disk_index - 1;
+ 	auto fio = FILEIO::open(fname.c_str(), FILEIO_READ_BINARY);
+-	if (!fio)
++	if (!fio) {
++		// Multi-volume games may reference files outside the hint disk.
++		// Report each missing volume once so the user can supply it.
++		static std::set<std::string> reported;
++		if (reported.insert(fname).second)
++			WARNING("Missing archive volume %s (requested page %d)", fname.c_str(), page);
+ 		return {};
++	}
+ 
+ 	fio->seek(link_index * 2, SEEK_SET);
+ 	int start_sector = fio->getw();
+@@ -56,6 +64,27 @@ std::vector<uint8> Dri::load(int page)
+ 	return buffer;
+ }
+ 
++std::vector<uint8_t> Dri::load_fm(const GameId& game_id, int page)
++{
++	auto score = load(page);
++	if (!game_id.is(GameId::TOUSHIN_HINT) || score.empty())
++		return score;
++
++	auto driver = FILEIO::open("MAKO.COM", FILEIO_READ_BINARY);
++	uint8_t bank[64 * 51];
++	// The 7285-byte driver addresses the bank at 0xa19 (COM origin 0x100).
++	if (!driver || driver->seek(0, SEEK_END) || driver->tell() != 7285 ||
++	    driver->seek(0x919, SEEK_SET) || !driver->read(bank, sizeof(bank)) ||
++	    bank[0] != 0x3a || bank[5] != 15) {
++		WARNING("Toushin Hint: original MAKO.COM required for FM instruments");
++		return {};
++	}
++	auto music = toushin_hint::convert(score, bank);
++	if (music.empty())
++		WARNING("Toushin Hint: unsupported music page %d", page);
++	return music;
++}
++
+ // static
+ std::vector<uint8> Dri::load_mda(const GameId& game_id, int page)
+ {
+diff --git a/src/sys/dri.h b/src/sys/dri.h
+index e11642153476958bc87c90fb3d4b5489d3e44ced..8853ac0342426fc5ce5e26ef54606f0ad6cee37c 100644
+--- a/src/sys/dri.h
++++ b/src/sys/dri.h
+@@ -17,6 +17,7 @@ class Dri {
+ public:
+ 	void open(const char* file_name);
+ 	std::vector<uint8_t> load(int page);
++	std::vector<uint8_t> load_fm(const GameId& game_id, int page);
+ 	bool loaded() const { return !link_table.empty(); }
+ 
+ 	static std::vector<uint8_t> load_mda(const GameId& game_id, int page);
+diff --git a/src/sys/game_id.cpp b/src/sys/game_id.cpp
+index 30900e93d7d11877841382d4f0eeeebba81f7973..cd155f0b0e023a8c92a36e9b6326d73bc980dd9f 100644
+--- a/src/sys/game_id.cpp
++++ b/src/sys/game_id.cpp
+@@ -228,6 +228,9 @@ GameId::GameId(const Config& config)
+ 	} else {
+ 		uint32_t crc32_a = calc_crc32("ADISK.DAT");
+ 		uint32_t crc32_b = calc_crc32("BDISK.DAT");
++		// An unmodified Rance II hint disk starts on volume G.
++		if (!crc32_a && calc_crc32("GDISK.DAT") == CRC32_RANCE2_HINT)
++			crc32_a = CRC32_RANCE2_HINT;
+ 		entry = lookup(crc32_a, crc32_b);
+ 		if (crc32_a && !entry) {
+ 			WARNING("Cannot determine game id. crc32_a: %08x, crc32_b: %08x", crc32_a, crc32_b);
+diff --git a/src/sys/music_decoder.cpp b/src/sys/music_decoder.cpp
+index 644ab2b9c5898f63d55a7a0f72bd8e93bdee2830..8051723f7f07e130a1ec22a86a8d2cd5426704fa 100644
+--- a/src/sys/music_decoder.cpp
++++ b/src/sys/music_decoder.cpp
+@@ -50,6 +50,15 @@ private:
+ 
+ class OggDecoder final : public MusicDecoder {
+ public:
++	explicit OggDecoder(std::vector<uint8_t> bytes) : memory(std::move(bytes)) {
++		int error = 0;
++		vorbis = stb_vorbis_open_memory(memory.data(), static_cast<int>(memory.size()), &error, nullptr);
++		if (!vorbis) return;
++		stb_vorbis_info info = stb_vorbis_get_info(vorbis);
++		spec_.freq = static_cast<int>(info.sample_rate);
++		spec_.format = sdl::AudioS16;
++		spec_.channels = static_cast<Uint8>(info.channels);
++	}
+ 	explicit OggDecoder(const std::string& path)
+ 	{
+ 		int error = 0;
+@@ -83,6 +92,7 @@ public:
+ 	void seek_start() override { stb_vorbis_seek_start(vorbis); }
+ 
+ private:
++	std::vector<uint8_t> memory;
+ 	stb_vorbis* vorbis = nullptr;
+ 	SDL_AudioSpec spec_{};
+ 	std::array<int16_t, 1024 * 2> pcm;
+@@ -155,3 +165,10 @@ std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path)
+ 		return nullptr;
+ 	return decoder;
+ }
++
++std::unique_ptr<MusicDecoder> create_ogg_decoder(std::vector<uint8_t> data)
++{
++	auto decoder = std::make_unique<OggDecoder>(std::move(data));
++	if (!decoder->is_open()) return nullptr;
++	return decoder;
++}
+diff --git a/src/sys/music_decoder.h b/src/sys/music_decoder.h
+index 4f148ba4f1529f1b024b174ec3266699a3ca9fb7..2310c4d830428485ed86fa0a7b22896f25482e28 100644
+--- a/src/sys/music_decoder.h
++++ b/src/sys/music_decoder.h
+@@ -3,6 +3,7 @@
+ 
+ #include <memory>
+ #include <string>
++#include <vector>
+ #include "sdl_compat.h"
+ 
+ struct DecodedChunk {
+@@ -20,5 +21,6 @@ public:
+ };
+ 
+ std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path);
++std::unique_ptr<MusicDecoder> create_ogg_decoder(std::vector<uint8_t> data);
+ 
+ #endif // MUSIC_DECODER_H_
+diff --git a/src/sys/nact.cpp b/src/sys/nact.cpp
+index aa491b3aeed8f3860b2a4d56a358a086d72d2f50..c350da9ee031fe4b4f9bed01ffbfe220fe2e72c0 100644
+--- a/src/sys/nact.cpp
++++ b/src/sys/nact.cpp
+@@ -307,6 +307,8 @@ void NACT::cmd_calc()
+ 	} else {
+ 		index = ((index & 0x3f) << 8) | sco.getd();
+ 	}
++	if (index >= MAX_VAR)
++		sys_error("Invalid variable %d at %d:%04x", index, sco.page(), sco.cmd_addr());
+ 	var[index] = cali();
+ 
+ 	TRACE("!var[%d]:%d!", index, var[index]);
+@@ -386,6 +388,7 @@ void NACT::cmd_open_menu()
+ 
+ 	if (selection != -1) {
+ 		sco.jump_to(menu_items[selection].addr);
++		TRACE("Menu selected %d -> %x", selection, menu_items[selection].addr);
+ 	}
+ 	menu_items.clear();
+ }
+@@ -644,7 +647,7 @@ int NACT::menu_select()
+ 	get_menu_window_rect(menu_window, &sx, &sy, &ex, nullptr);
+ 	int mx = ex - 16;
+ 	int my = sy + 10;
+-	int height = menu_style.font_size + 4;
++	int height = game_id.is(GameId::TOUSHIN_HINT) ? 20 : menu_style.font_size + 4;
+ 	int current_index = 0;
+ 
+ 	set_cursor(mx, my);
+@@ -669,6 +672,22 @@ int NACT::menu_select()
+ 			}
+ 			sys_sleep(16);
+ 		}
++		// A keyboard confirmation selects the highlighted item even when
++		// the mouse pointer is outside the menu.
++		bool keyboard_confirm = val == 16 && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_RETURN];
++		// Resolve a Rance 2 hint menu click against the actual row.
++		bool rance2_click = game_id.is(GameId::RANCE2_HINT) && val == 16 &&
++			!keyboard_confirm && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK);
++		int clicked_index = -1;
++		if (rance2_click) {
++			int click_x, click_y;
++			get_cursor(&click_x, &click_y);
++			if (click_x >= sx && click_x <= ex && click_y >= sy) {
++				int row = (click_y - sy) / height;
++				if (row < num_items)
++					clicked_index = row;
++			}
++		}
+ 		if(val) {
+ 			wait_key_release();
+ 		}
+@@ -696,7 +715,13 @@ int NACT::menu_select()
+ 			}
+ 			redraw_menu_window(menu_window, current_index);
+ 			selectable = true;
+-		} else if(val == 16 && selectable) {
++		} else if (rance2_click) {
++			if (clicked_index >= 0) {
++				current_index = clicked_index;
++				break;
++			}
++			selectable = false;
++		} else if(val == 16 && (selectable || keyboard_confirm)) {
+ 			break;
+ 		} else if(val == 32) {
+ 			current_index = -1;
+diff --git a/src/sys/nact.h b/src/sys/nact.h
+index 38d1ab271a1197eb0c04c740bfd26af65a822003..78b94753a6fb0ee5a7d089c3b2a3aee160a72a45 100644
+--- a/src/sys/nact.h
++++ b/src/sys/nact.h
+@@ -198,7 +198,7 @@ protected:
+ 	bool show_push = true;
+ 	const uint8_t* push_bitmap = nullptr;
+ 
+-	void clear_text_window(int index, bool erase);
++	virtual void clear_text_window(int index, bool erase);
+ 	bool return_text_line(int index);
+ 	void draw_push(int index);
+ 	void open_text_window(int index, bool erase);
+@@ -235,7 +235,7 @@ protected:
+ 	bool text_wait_enb = false;
+ 
+ 	void init_text();
+-	void draw_text(std::string_view string, bool wait = false);
++	virtual void draw_text(std::string_view string, bool wait = false);
+ 	void message(uint8_t first_byte);
+ 	void text_wait();
+ 
+@@ -266,9 +266,9 @@ protected:
+ 
+ 	void clear_menu_lines();
+ 	void add_menu_line(std::string_view string);
+-	void draw_menu_lines(int index);
++	int draw_menu_lines(int index, int selected = -1);
+ 	int menu_window_bottom(int index);
+-	void open_menu_window(int index);
++	void open_menu_window(int index, int selected = 0);
+ 	void redraw_menu_window(int index, int selected);
+ 	void close_menu_window(int index);
+ 	void get_menu_window_rect(int index, int* sx, int* sy, int* ex, int* ey);
+diff --git a/src/sys/nact_input.cpp b/src/sys/nact_input.cpp
+index 959560cde81c572efe72ad048a1662b11181e907..9e8b41074f917a1287ded3de7a2d56437db60970 100644
+--- a/src/sys/nact_input.cpp
++++ b/src/sys/nact_input.cpp
+@@ -51,6 +51,21 @@ void NACT::handle_event(SDL_Event e)
+ 		break;
+ 	}
+ 
++#if SDL_VERSION_ATLEAST(3, 0, 0)
++	case SDL_EVENT_MOUSE_BUTTON_DOWN:
++#else
++	case SDL_MOUSEBUTTONDOWN:
++#endif
++	{
++		// A click may arrive without a preceding motion event.
++		float render_x, render_y;
++		sdl::RenderCoordinatesFromWindow(g_renderer, e.button.x, e.button.y,
++			&render_x, &render_y);
++		mousex = render_x * ags->screen_width / ags->window_width;
++		mousey = render_y * ags->screen_height / ags->window_height;
++		break;
++	}
++
+ 	case sdl::EVENT_MOUSE_WHEEL:
+ 		wheel += e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
+ 		break;
+diff --git a/src/sys/nact_sys1.cpp b/src/sys/nact_sys1.cpp
+index 5ba22192373546e2e4fd01f5970d212082d4dfc1..1b17e7c5a8c77927b9854c24cc7ef4627f74b59c 100644
+--- a/src/sys/nact_sys1.cpp
++++ b/src/sys/nact_sys1.cpp
+@@ -12,7 +12,11 @@
+ */
+ 
+ #include "nact.h"
++#include "cg.h"
++#include "toushin_intro.h"
++#include "toushin_map.h"
+ #include <algorithm>
++#include <map>
+ #include "ags.h"
+ #include "mako.h"
+ #include "msgskip.h"
+@@ -225,6 +229,7 @@ top2:
+ 	}
+ 
+ 	int selection = menu_select();
++	TRACE("System1 verb selection %d", selection);
+ 	if (terminate)
+ 		return;
+ 
+@@ -309,6 +314,7 @@ top2:
+ 	}
+ 
+ 	int selection = menu_select();
++	TRACE("System1 object selection %d", selection);
+ 	if (terminate)
+ 		return;
+ 
+@@ -469,12 +475,19 @@ uint16 NACT_Sys1::cali()
+ 
+ 	while(p > 0) {
+ 		uint8 dat = sco.getd();
++		if ((dat != 0x7f && dat < 0x78 || dat >= 0x80) && p >= 256)
++			sys_error("cali: stack overflow at %d:%04x", sco.page(), sco.cmd_addr());
++		if (dat >= 0x78 && dat <= 0x7e && p < 3)
++			sys_error("cali: missing operand at %d:%04x", sco.page(), sco.cmd_addr());
+ 
+ 		// 除算はサポートしない？
+ 		if(0x80 <= dat && dat <= 0xbf) {
+ 			cali[p++] = var[dat & 0x3f];
+ 		} else if(0xc0 <= dat && dat <= 0xff) {
+-			cali[p++] = var[((dat & 0x3f) << 8) | sco.getd()];
++			int index = ((dat & 0x3f) << 8) | sco.getd();
++			if (index >= MAX_VAR)
++				sys_error("cali: invalid variable %d at %d:%04x", index, sco.page(), sco.cmd_addr());
++			cali[p++] = var[index];
+ 		} else if(0x00 <= dat && dat <= 0x3f) {
+ 			cali[p++] = ((dat & 0x3f) << 8) | sco.getd();
+ 		} else if(0x40 <= dat && dat <= 0x77) {
+@@ -964,6 +977,562 @@ public:
+ 	}
+ };
+ 
++// Toushin Hint uses screen control commands absent from generic System 1.
++class NACT_ToushinHint final : public NACT_Sys1 {
++	int map_x = 0, map_y = 0;
++	int floor = -1;
++	int border_cell = 0;
++	int sprite_direction = 2;
++	int sprite_phase = 0;
++	int menu_coord_index = 0, text_coord_index = 0;
++	// ADV.COM 2FE3/2FEC and 30D5 hold text timing and bar limits.
++	int text_wait_mode = 0, text_wait_frames = 1;
++	unsigned bar_limit = 0;
++
++	int menu_coords[4] = {55, 1, 78, 7};
++	int text_coords[4] = {1, 15, 1, 18};
++	bool intro_played = false;
++	bool status_visible = false;
++	bool reward_pending = false;
++	int reward_exp = -1, reward_total = 0, reward_gold = 0, reward_balance = 0;
++	Dri maps;
++	std::vector<uint8_t> map;
++	std::vector<uint8_t> tile_table;
++	std::vector<uint8_t> explored;
++	std::map<int, std::vector<uint8_t>> saved_maps, saved_exploration;
++	bool overview_dirty = false;
++	CG tile_sheet;
++
++	// ADV.COM 2d8a: status labels and values use 80-column text VRAM.
++	void draw_status(bool labels, bool values) {
++		auto text_at = [&](int col, int row, std::u16string_view text, uint8 color) {
++			ags->draw_text(SCREEN_FRONT, col * 8, row * 20, text, 16, color);
++		};
++		if (labels) {
++			ags->box_fill(SCREEN_FRONT, 520, 220, 615, 279, 0);
++			// Status occupies text rows 11 through 13.
++			ags->box_line(SCREEN_FRONT, 512, 215, 624, 285, 23);
++			ags->box_line(SCREEN_FRONT, 515, 218, 621, 282, 23);
++			text_at(65, 11, u"体力", 29);
++			text_at(65, 12, u"気力", 29);
++			text_at(73, 11, u"/", 29);
++			text_at(73, 12, u"/", 29);
++			text_at(65, 13, u"Gold", 30);
++		}
++		if (values) {
++			auto number = [&](int col, int row, unsigned value, int width, uint8 color) {
++				// Clear the previous digits before repainting the text.
++				ags->box_fill(SCREEN_FRONT, col * 8, row * 20, (col + width) * 8 - 1, row * 20 + 17, 0);
++				char16_t digits[5];
++				for (int i = width - 1; i >= 0; --i) {
++					digits[i] = char16_t(u'0' + value % 10);
++					value /= 10;
++				}
++				for (int i = 0; i < width; ++i)
++					text_at(col + i, row, std::u16string_view(digits + i, 1), color);
++			};
++			number(70, 11, var[26], 3, 23);
++			number(74, 11, var[27], 3, 23);
++			number(70, 12, var[28], 3, 23);
++			number(74, 12, var[29], 3, 23);
++			number(72, 13, var[30], 5, 23);
++		}
++	}
++
++	// The battle script prints its rewards before returning to the map.
++	// Keep that final message visible even if a text page break cleared it.
++	void restore_reward_message() {
++		if (!reward_pending) return;
++		reward_pending = false;
++		clear_text_window(text_window, true);
++		const Window& w = text_w[text_window - 1];
++		int y = w.sy + 2;
++		auto digits = [](int n) {
++			std::string ascii = std::to_string(n);
++			return std::u16string(ascii.begin(), ascii.end());
++		};
++		auto line = [&](const std::u16string& text) {
++			ags->draw_text(SCREEN_FRONT, w.sx, y, text, 16, text_style.font_color);
++			y += std::max(16, text_style.font_size) + text_style.line_space;
++		};
++		if (reward_exp >= 0)
++			line(u"戦士経験値を" + digits(reward_exp) + u"ポイント手に入れた。（戦士経験値：" + digits(reward_total) + u"）");
++		line(u"そして、" + digits(reward_gold) + u"GOLDを拾った。（GOLD：" + digits(reward_balance) + u"）");
++		reset_text_pos(w.sx, y);
++		reward_exp = -1;
++	}
++
++	void draw_overview_cell(int x, int y, unsigned cell) {
++		unsigned index = cell * 4;
++		if (index + 1 >= tile_table.size()) return;
++		uint8 color = (tile_table[index + 1] + 1) & 15;
++		int dx = 251 + 2 * x, dy = 32 + 2 * y;
++		for (int j = 0; j < 2; ++j)
++			for (int i = 0; i < 2; ++i)
++				ags->set_pixel(SCREEN_FRONT, dx + i, dy + j, color);
++	}
++
++
++	void draw_map() {
++		if (map.size() < 10000 || tile_table.empty() || !tile_sheet)
++			return;
++		SDL_Surface* sheet = tile_sheet.surface();
++		ags->box_fill(SCREEN_FRONT, 32, 32, 207, 207, 0);
++		for (int row = 0; row < 11; ++row) {
++			for (int col = 0; col < 11; ++col) {
++				int x = int(var[21]) + col - 5;
++				int y = int(var[22]) + row - 5;
++				unsigned cell = (x < 0 || y < 0 || x >= 100 || y >= 100)
++					? border_cell : map[y * 100 + x];
++				unsigned index = cell * 4;
++				if (index + 3 >= tile_table.size())
++					continue;
++				// ADV.COM 1c40 uses the first byte plus 16 as the
++				// index into the 16-column tile sheet extracted from G 37.
++				unsigned tile = unsigned(tile_table[index]) + 16;
++				int sx = (tile % 16) * 16, sy = (tile / 16) * 16;
++				if (sx + 16 > sheet->w || sy + 16 > sheet->h)
++					continue;
++				for (int py = 0; py < 16; ++py)
++					for (int px = 0; px < 16; ++px)
++						ags->set_pixel(SCREEN_FRONT, 32 + col * 16 + px,
++							32 + row * 16 + py, surface_line(sheet, sy + py)[sx + px]);
++			}
++		}
++		ags->invalidate_screen(32, 32, 176, 176);
++		// The front-facing shield sprite is the third tile in G 37.
++		// Sample the sheet's background index so palette changes preserve transparency.
++		const int sprite_x = (sprite_direction + sprite_phase) * 16;
++		const uint8 sprite_key = surface_line(sheet, 0)[0];
++		for (int py = 0; py < 16; ++py) {
++			for (int px = 0; px < 16; ++px) {
++				uint8 color = surface_line(sheet, py)[sprite_x + px];
++				if (color != sprite_key)
++					ags->set_pixel(SCREEN_FRONT, 112 + px, 112 + py, color);
++			}
++		}
++		ags->invalidate_screen(112, 112, 16, 16);
++		// Restore the explored overview after Y 34 or a graphics change.
++		if (overview_dirty && explored.size() == 10000) {
++			for (int y = 0; y < 100; ++y)
++				for (int x = 0; x < 100; ++x)
++					if (explored[y * 100 + x])
++						draw_overview_cell(x, y, map[y * 100 + x]);
++			overview_dirty = false;
++		}
++		for (int row = 0; row < 11; ++row) {
++			for (int col = 0; col < 11; ++col) {
++				int x = int(var[21]) + col - 5;
++				int y = int(var[22]) + row - 5;
++				if (x < 0 || y < 0 || x >= 100 || y >= 100) continue;
++				if (explored.size() == 10000) explored[y * 100 + x] = 1;
++				unsigned cell = row == 5 && col == 5 ? 0 : map[y * 100 + x];
++				draw_overview_cell(x, y, cell);
++			}
++		}
++		ags->invalidate_screen(251, 32, 200, 200);
++		// Graphics clears do not preserve the original text VRAM.
++		if (status_visible) draw_status(true, true);
++		restore_reward_message();
++		// Restore the message frame without clearing the text inside it.
++		const Window& message = text_w[text_window - 1];
++		if (message.frame) {
++			int left = std::max(0, message.sx - 8);
++			int top = std::max(0, message.sy - 8);
++			int right = std::min(639, message.ex + 8);
++			int bottom = std::min(399, message.ey + 8);
++			for (int inset : {1, 2, 4})
++				ags->box_line(SCREEN_FRONT, left + inset, top + inset,
++					right - inset, bottom - inset, text_style.frame_color);
++		}
++	}
++
++	// ADV.COM 1950: move until an action, an event tile, or the time limit.
++	void move_map() {
++		if (map.size() < 10000 || tile_table.size() < 600) {
++			var[0] = 0;
++			return;
++		}
++		int x = std::min<int>(var[21], 99);
++		int y = std::min<int>(var[22], 99);
++		sprite_direction = var[24] <= 7 ? (var[24] & 6) : 2;
++		sprite_phase = 0;
++		// ADV.COM 1afc: after four steps, roll on every subsequent step
++		// against the increasing encounter counter.
++		toushin_map::Encounter encounter{var[23]};
++		uint32_t next_move = SDL_GetTicks();
++		int result = 0, last_cell = map[y * 100 + x];
++		var[21] = x;
++		var[22] = y;
++		draw_map();
++		while (!terminate) {
++			uint8 key = get_key(false);
++			if (key & 0x10) {
++				// A held click must produce only one inspection message.
++				wait_key_release(0x10);
++				clear_text_window(text_window, true);
++				result = 11;
++				break;
++			}
++			if (key & 0x60) { result = 0; break; }
++			if (!(key & 15)) {
++				next_move = SDL_GetTicks();
++				sys_sleep(16);
++				continue;
++			}
++			if (static_cast<int32_t>(SDL_GetTicks() - next_move) < 0) {
++				sys_sleep(16);
++				continue;
++			}
++			auto step = toushin_map::step(map, tile_table, x, y, key, sprite_direction);
++			sprite_direction = step.direction;
++			bool moved = step.moved;
++			if (moved) {
++				x = step.x;
++				y = step.y;
++				last_cell = step.cell;
++			}
++			sprite_phase ^= 1;
++			var[21] = x;
++			var[22] = y;
++			var[24] = sprite_direction;
++			draw_map();
++			if (moved) {
++				// The script expects the event code in byte 3, while
++				// VAR25 receives the actual tile number.
++				int event = toushin_map::event_code(tile_table, last_cell);
++				if (event) { result = event; break; }
++				if (encounter.needs_roll() && encounter.triggers(random(1000))) {
++					// Message used by the original monster event in ADISK.DAT.
++					clear_text_window(text_window, true);
++					draw_text("\x83\x82\x83\x93\x83\x58\x83\x5e\xb0\x82\xaa\x8c\xbb\xdc\xda\xc0\xa1");
++					cmd_a();
++					result = 10;
++					break;
++				}
++			}
++			next_move = SDL_GetTicks() + 110;
++			sys_sleep(16);
++		}
++		TRACE("Toushin map %d,%d -> %d (tile %d)", x, y, result, last_cell);
++		var[0] = result;
++		var[21] = x;
++		var[22] = y;
++		var[24] = sprite_direction;
++		var[25] = last_cell;
++	}
++
++public:
++	NACT_ToushinHint(const Config& config, const GameId& id) : NACT_Sys1(config, id) {}
++
++	void cmd_u() override {
++		int page = sco.getd();
++		int mode = sco.getd();
++		TRACE("U %d,%d:", page, mode);
++		// GL3.COM 03ac masks pixels with plane bits 0111.
++		// Toushin's U commands use this driver mode for enemy sprites.
++		load_cg(page, 7);
++	}
++
++	void cmd_g() override {
++		int page = sco.getd();
++		load_cg(page, -1);
++		overview_dirty = true;
++	}
++
++	void opening() override {
++		// Page 0 is also the return target of the disk's subgames.
++		// Discard their map state before the main menu initializes again.
++		floor = -1;
++		map.clear();
++		explored.clear();
++		saved_maps.clear();
++		saved_exploration.clear();
++		overview_dirty = false;
++		map_x = map_y = border_cell = 0;
++		sprite_direction = 2;
++		sprite_phase = 0;
++		status_visible = reward_pending = false;
++		text_wait_mode = 0;
++		text_wait_frames = 1;
++		bar_limit = 0;
++		reward_exp = -1;
++		menu_coord_index = text_coord_index = 0;
++		init_windows();
++		if (intro_played)
++			return;
++		intro_played = true;
++		ags->box_fill(SCREEN_FRONT, 0, 0, 639, 399, 0);
++		// ADV.COM 2205 loads G 174, the original title image.
++		load_cg(174, -1);
++		mako->stop_music();
++		mako->play_music(1);
++		bool skipped = false;
++		while (!terminate && !skipped) {
++			ags->box_fill(SCREEN_FRONT, 0, 240, 639, 351, 0);
++			uint32_t next_step = SDL_GetTicks();
++			for (const char16_t* line : toushin_intro_lines) {
++				if (terminate || (get_key(false) & 0x10)) { skipped = true; break; }
++				// Move the existing lines upward before introducing a complete line.
++				for (int step = 0; step < 16 && !terminate; ++step) {
++					if (get_key(false) & 0x10) { skipped = true; break; }
++					for (int y = 240; y < 351; ++y)
++						for (int x = 0; x < 640; ++x)
++							ags->set_pixel(SCREEN_FRONT, x, y,
++								ags->get_pixel(SCREEN_FRONT, x, y + 1));
++					ags->box_fill(SCREEN_FRONT, 0, 351, 639, 351, 0);
++					ags->invalidate_screen(0, 240, 640, 112);
++					// Schedule against the previous deadline so rendering time
++					// does not accumulate on every scanline.
++					next_step += 110;
++					int32_t remaining = static_cast<int32_t>(next_step - SDL_GetTicks());
++					if (remaining > 0)
++						sys_sleep(remaining);
++				}
++				if (skipped || terminate) break;
++				int x = line == toushin_intro_lines[0] ? 240 : 64;
++				// Rasterize offscreen and copy only the 16 scanlines of the
++				// scrolling row. Font descenders must not remain below it.
++				ags->box_fill(SCREEN_BACK, 0, 0, 639, 47, 0);
++				ags->draw_text(SCREEN_BACK, x, 16, line, 16, 15);
++				for (int y = 0; y < 16; ++y)
++					for (int px = 0; px < 640; ++px)
++						ags->set_pixel(SCREEN_FRONT, px, 336 + y,
++							ags->get_pixel(SCREEN_BACK, px, 16 + y));
++				ags->invalidate_screen(0, 336, 640, 16);
++			}
++			// Hold the final composition until the music reaches its loop.
++			while (!terminate && !skipped && mako->check_music()) {
++				if (get_key(false) & 0x10) { skipped = true; break; }
++				sys_sleep(16);
++			}
++			if (!terminate && !skipped) {
++				// Restart both together at the beginning of the next cycle.
++				mako->stop_music();
++				mako->play_music(1);
++			}
++		}
++		// Avoid carrying the skip key into the scenario.
++		wait_key_release(0x10);
++		ags->box_fill(SCREEN_FRONT, 0, 0, 639, 399, 0);
++	}
++
++	void cmd_z() override {
++		int x = cali(), y = cali() * 2;
++		map_x = x;
++		map_y = y / 2;
++	}
++
++	void cmd_a() override {
++		// ADV.COM 0D43 waits the configured number of retraces before
++		// the ordinary key wait when Y 12 enables the delay.
++		if (text_wait_mode)
++			sys_sleep(text_wait_frames * 1000 / 60);
++		NACT::cmd_a();
++	}
++
++	void flash_battle_palette() {
++		// ADV.COM 3158: temporarily write FFFh to entries 8..14,
++		// wait five and three retraces, and restore the palette.
++		auto palette = ags->get_screen_palette();
++		for (int frames : {5, 3}) {
++			for (int i = 8; i <= 14; ++i)
++				ags->set_palette(i, 15, 15, 15);
++			sys_sleep(frames * 1000 / 60);
++			for (int i = 8; i <= 14; ++i)
++				ags->set_palette(i, (palette[i] >> 20) & 15,
++					(palette[i] >> 12) & 15, (palette[i] >> 4) & 15);
++			ags->update_screen();
++		}
++	}
++
++	void draw_battle_bar(unsigned value) {
++		// ADV.COM 30D5: Y 28 supplies the maximum. With no
++		// maximum, Y 27 leaves the screen unchanged.
++		if (!bar_limit) return;
++		int width = std::min<uint64_t>(0x129, uint64_t(0x129) * value / bar_limit);
++		// ADV.COM 30F3 uses (191,263)-(488,272).
++		ags->box_fill(SCREEN_FRONT, 191, 263, 488, 272, 2);
++		if (width)
++			ags->box_fill(SCREEN_FRONT, 191, 263, 191 + width, 272, 3);
++	}
++
++	void cmd_y() override {
++		int cmd = cali();
++		int param = cali();
++		TRACE("Y %d,%d:", cmd, param);
++		// ADISK.DAT page 15 prints the XP amount at 0fd2 and
++		// finishes the gold message before Y 9,0 at 103d.
++		if (sco.page() == 15) {
++			int addr = sco.cmd_addr();
++			if (cmd == 27 && addr == 0x000c) {
++				reward_exp = -1;
++				reward_pending = false;
++			} else if (cmd == 1 && addr == 0x0fd2) {
++				reward_exp = param;
++				reward_total = var[40];
++			} else if (cmd == 9 && param == 0 && addr == 0x103d) {
++				reward_gold = var[131];
++				reward_balance = var[30];
++				reward_pending = true;
++			}
++		}
++		switch (cmd) {
++		case 5:
++			// ADV.COM 2D1B enables the CG cache on zero and
++			// preloads a CG on nonzero values. CGs are loaded on
++			// demand by AGS, so neither operation changes the screen.
++			break;
++		case 12:
++			text_wait_mode = param;
++			break;
++		case 13:
++			text_wait_frames = param ? (param - 1) * 15 + 1 : 1;
++			break;
++		case 21:
++		case 22:
++		case 23:
++		case 24:
++			// ADV.COM 301A..3045 preloads CG, music and map
++			// pages. Assets are loaded when requested by the engine.
++			break;
++		case 27:
++			draw_battle_bar(param);
++			break;
++		case 28:
++			// ADV.COM 3143 sets the maximum and falls through to Y 27.
++			bar_limit = param;
++			draw_battle_bar(param);
++			break;
++		case 29:
++			flash_battle_palette();
++			break;
++		case 39:
++			// ADV.COM 331B returns immediately.
++			break;
++		case 30:
++			if (sco.page() == 1) {
++				// Answer scenes load an independent map even if the floor
++				// number matches the preceding illustration.
++				floor = param;
++				maps.open("CMAP.DAT");
++				map = maps.load(param);
++				explored.assign(10000, 0);
++				ags->box_fill(SCREEN_FRONT, 251, 32, 450, 231, 0);
++				sprite_direction = 2;
++				sprite_phase = 0;
++			} else if (floor != param || map.empty()) {
++				if (floor >= 0 && map.size() >= 10000) {
++					saved_maps[floor] = map;
++					saved_exploration[floor] = explored;
++				}
++				floor = param;
++				if (saved_maps.count(param)) {
++					map = saved_maps[param];
++					explored = saved_exploration[param];
++				} else {
++					maps.open("CMAP.DAT");
++					map = maps.load(param);
++					explored.assign(10000, 0);
++				}
++			}
++			overview_dirty = true;
++			if (tile_table.empty()) {
++				auto file = FILEIO::open("GUNT1.DAT", FILEIO_READ_BINARY);
++				if (file) {
++					tile_table.resize(600);
++					file->read(tile_table.data(), tile_table.size());
++				}
++			}
++			if (!tile_sheet)
++				tile_sheet = ags->load_cg_surface(37, -1, CG_EXTRACT_CG);
++			break;
++		case 31:
++			// ADV.COM 31ce: tile used outside the map.
++			border_cell = param & 255;
++			break;
++		case 32:
++			move_map();
++			break;
++		case 33:
++			// ADV.COM 3234: write one map byte at the Z coordinate.
++			if (map_x >= 0 && map_x < 100 && map_y >= 0 && map_y < 100 &&
++			    map.size() >= 10000)
++				map[map_y * 100 + map_x] = static_cast<uint8>(param);
++			break;
++		case 34:
++			// Answer illustrations clear the previous overview. During
++			// gameplay, keep exploration across battle/event screen changes.
++			if (sco.page() == 1)
++				explored.assign(10000, 0);
++			overview_dirty = true;
++			ags->box_fill(SCREEN_FRONT, 0, 0, 479, 239, 0);
++			break;
++		case 36:
++			// ADV.COM 32a5: replace all occurrences of Z x with Z y.
++			if (map_x >= 0 && map_x <= 255 && map_y >= 0 && map_y <= 255 && map.size() >= 10000)
++				for (int i = 0; i < 10000; ++i)
++					if (map[i] == map_x) map[i] = static_cast<uint8>(map_y);
++			break;
++		case 37:
++			draw_map();
++			break;
++		case 9:
++			// ADV.COM 3840 records whether the status panel is enabled.
++			if (param == 1) {
++				status_visible = true;
++				draw_status(true, true);
++			} else if (param == 2) {
++				status_visible = false;
++				ags->box_fill(SCREEN_FRONT, 512, 215, 624, 285, 0);
++			} else if (param == 0 && status_visible) {
++				draw_status(false, true);
++			}
++			break;
++		case 7:
++			// ADV.COM clears the graphics area and rebuilds the enabled
++			// status panel immediately, including after skill effects.
++			if (param == 0) {
++				ags->box_fill(SCREEN_FRONT, 0, 0, 631, 299, 0);
++				overview_dirty = true;
++				if (status_visible) draw_status(true, true);
++			} else {
++				draw_box(param);
++			}
++			break;
++		case 25:
++		case 26: {
++			// ADV.COM 3050/308b accepts four successive window coordinates.
++			int& index = cmd == 25 ? menu_coord_index : text_coord_index;
++			int* coords = cmd == 25 ? menu_coords : text_coords;
++			if (!param) { index = 0; break; }
++			coords[index++] = param;
++			if (index == 4) {
++				index = 0;
++				int x = std::clamp(coords[0] * 8, 0, 632);
++				int y = std::clamp(coords[1] * 20, 0, 380);
++				int right = std::clamp(coords[2] * 8, x, 639);
++				int bottom = std::clamp(coords[3] * 20 + 7, y, 399);
++				if (cmd == 25)
++					menu_w[0].reset(x, y, right, bottom, true, true);
++				else
++					text_w[0].reset(x, y, right, bottom, true, false);
++			}
++			break;
++		}
++		case 40:
++			fade_in(param * 16 * 1000 / 60);
++			break;
++		case 41:
++			fade_out(param * 16 * 1000 / 60, false);
++			break;
++		default:
++			exec_y(cmd, param);
++			break;
++		}
++	}
++};
++
+ class NACT_Rance2 : public NACT_Sys1
+ {
+ public:
+@@ -984,14 +1553,15 @@ public:
+ 
+ 		switch (cmd) {
+ 		case 7:
+-			if (param == 0) {
+-				// Unknown
+-			}
+-			else if (param == 6) {
+-				ags->box_fill(SCREEN_FRONT, 0, 0, 424, 276, 0);
+-			}
+-			else if (param == 7) {
+-				ags->box_fill(SCREEN_FRONT, 0, 0, 640, 276, 0);
++			// ADV.COM 392C and 3955 use inclusive PC-98 coordinates.
++			if (param == 6) {
++				ags->box_fill(SCREEN_FRONT, 0, 0, 422, 276, 0);
++			} else if (param == 7) {
++				ags->box_fill(SCREEN_FRONT, 0, 0, 639, 399, 0);
++			} else if (param == 4) {
++				ags->box_fill(SCREEN_FRONT, 248, 149, 415, 272, 0);
++			} else if (param == 0) {
++				// Reset the original palette timing state without clearing.
+ 			}
+ 			break;
+ 		case 12:
+@@ -1048,6 +1618,8 @@ NACT* NACT::create_system1(const Config& config, const GameId& game_id)
+ 		return new NACT_Crescent(config, game_id);
+ 	case GameId::TENGU:
+ 		return new NACT_Tengu(config, game_id);
++	case GameId::TOUSHIN_HINT:
++		return new NACT_ToushinHint(config, game_id);
+ 	case GameId::RANCE2:
+ 	case GameId::RANCE2_HINT:
+ 		return new NACT_Rance2(config, game_id);
+diff --git a/src/sys/nact_sys2.cpp b/src/sys/nact_sys2.cpp
+index ef8a628e0f29a119b3e6f43b6648e1cc41cc873e..076e9c04f9ea888e7947891bb22d0def8a8f9c34 100644
+--- a/src/sys/nact_sys2.cpp
++++ b/src/sys/nact_sys2.cpp
+@@ -14,6 +14,7 @@
+ #include "fileio.h"
+ #include "encoding.h"
+ #include "texthook.h"
++#include <cstdlib>
+ 
+ namespace {
+ 
+@@ -43,6 +44,8 @@ protected:
+ 	void cmd_v() override;
+ 	void cmd_w() override;
+ 	void cmd_y() override;
++	virtual void exec_y(int cmd, int param);
++	virtual void select_map(int page) { WARNING("Unimplemented command: Y 30, %d", page); }
+ 	void cmd_z() override;
+ 	uint16 cali() override;
+ 
+@@ -579,7 +582,10 @@ void NACT_Sys2::cmd_p()
+ {
+ 	int param = sco.getd();
+ 
+-	if (!game_id.is(GameId::YAKATA2) && !game_id.is(GameId::DALK_HINT) && !game_id.is(GameId::RANCE3_HINT)) {
++	if (game_id.is(GameId::RANCE3_HINT)) {
++		// ADV.COM writes P's raw value to the four graphics planes.
++		text_style.font_color = (uint8)(param & 0x0f);
++	} else if (!game_id.is(GameId::YAKATA2) && !game_id.is(GameId::DALK_HINT)) {
+ 		text_style.font_color = (uint8)((param & 0x7) + 16);
+ 	}
+ 
+@@ -681,9 +687,12 @@ void NACT_Sys2::cmd_y()
+ {
+ 	int cmd = cali();
+ 	int param = cali();
+-
+ 	TRACE("Y %d,%d:", cmd, param);
++	exec_y(cmd, param);
++}
+ 
++void NACT_Sys2::exec_y(int cmd, int param)
++{
+ 	switch(cmd) {
+ 		case 1:
+ 			clear_text_window(text_window, (param == 0) ? true : false);
+@@ -753,6 +762,9 @@ void NACT_Sys2::cmd_y()
+ 				tvar_index = tmp;
+ 			}
+ 			break;
++		case 30:
++			select_map(param);
++			break;
+ 		case 40:
+ 		case 42:
+ 			fade_in(param * 16 * 1000 / 60);
+@@ -871,7 +883,8 @@ uint16 NACT_Sys2::cali()
+ 			if(cali[p - 1]) {
+ 				cali[p - 2] = cali[p - 2] / cali[p - 1];
+ 			} else {
+-				cali[p - 2] = 0;
++				// Rance 4 Option ADV.COM 1A9E pushes FFFF on division by zero.
++				cali[p - 2] = game_id.is(GameId::RANCE4_OPT) ? 65535 : 0;
+ 			}
+ 			p--;
+ 		} else if(dat == 0x79) {
+@@ -912,7 +925,150 @@ uint16 NACT_Sys2::cali()
+ 	return (uint16)(cali[1] & 0xffff);
+ }
+ 
+-class NACT_Rance4 final : public NACT_Sys2 {
++// Rance III Hint Disk, scenario page 5 (走り女).
++class NACT_Rance3Hint final : public NACT_Sys2 {
++	static constexpr int side = 100;
++	static constexpr int empty = 255;
++	std::vector<uint8_t> track, objects;
++	CG tiles, pieces;
++	uint8 map_border_color = 0;
++
++	void exec_y(int cmd, int param) override {
++		switch (cmd) {
++		case 6:
++			// ADV.COM 14CD manages scenario pages in conventional memory.
++			// The engine loads pages on demand.
++			return;
++		case 20:
++			// ADV.COM 42CB copies VRAM planes to a sprite buffer.
++			// Race tiles are composed directly into the front surface.
++			return;
++		case 31:
++			// ADV.COM 43DC stores the color used outside the map.
++			map_border_color = param & 15;
++			return;
++		default:
++			NACT_Sys2::exec_y(cmd, param);
++		}
++	}
++
++	void cmd_o() override {
++		int start = cali(), width = cali(), height = cali();
++		TRACE("O %d,%d,%d:", start, width, height);
++		// ADV.COM 07D4 sets the sprite interaction rectangle.
++		// The race uses 99,99 as an off-screen sentinel; movement
++		// and collision are determined by N and the map data.
++	}
++
++	struct Racer {
++		uint16 values[28] = {};
++		std::string name;
++	} racers[4];
++
++	void select_map(int page) override {
++		Dri maps;
++		maps.open("AMAP.DAT");
++		if (page != 1)
++			sys_error("Unexpected race map %d", page);
++		track = maps.load(page);
++		if (track.size() < side * side)
++			sys_error("Cannot load race map from AMAP.DAT");
++		objects.assign(side * side, empty);
++		tiles = ags->load_cg_surface(64, -1, CG_EXTRACT_CG);
++		if (!tiles || tiles.width() != 608 || tiles.height() != 64)
++			sys_error("Invalid race tiles in ACG.DAT");
++		// The object sheet uses its top-left colour as a transparent key.
++		pieces = ags->create_offscreen(608, 64);
++		ags->blit_cg(pieces, tiles, nullptr, 0, 0);
++		sdl::SetSurfaceColorKey(pieces.surface(), true, surface_line(tiles.surface(), 0)[0]);
++	}
++
++	void cmd_v() override {
++		int mode = sco.getd();
++		int slot = cali();
++		if (slot < 1 || slot > 4 || mode > 1)
++			sys_error("Invalid race record %d,%d", mode, slot);
++		auto& racer = racers[slot - 1];
++		// V uses variable references for both saving and restoring, with
++		// repeated references to VAR24 padding the unused fields.
++		for (auto& value : racer.values) {
++			int token = sco.getd();
++			int index = token & 63;
++			if (token >= 0xc0)
++				index = index * 256 + sco.getd();
++			if (token < 0x80 || index >= MAX_VAR || sco.getd() != 0x7f)
++				sys_error("Invalid race variable reference");
++			if (mode)
++				value = var[index];
++			else
++				var[index] = value;
++		}
++		if (mode)
++			racer.name = tvar[0];
++		else
++			tvar[0] = racer.name;
++		TRACE("V %d,%d runner=%d x=%d y=%d", mode, slot, var[37], var[30], var[31]);
++	}
++
++	void cmd_t() override {
++		int x = cali();
++		int y = cali();
++		int tile = cali();
++		if (tile == 254)
++			objects.assign(side * side, empty);
++		else if (!objects.empty() && x < side && y < side && (tile < 38 || tile == empty))
++			objects[y * side + x] = tile;
++		TRACE("T %d,%d,%d", x, y, tile);
++	}
++
++	void cmd_n() override {
++		int x = cali();
++		int y = cali();
++		var[1] = 20; // wall outside the map
++		if (!track.empty() && x < side && y < side) {
++			int i = y * side + x;
++			var[1] = objects[i] == empty ? track[i] : objects[i];
++		}
++		TRACE("N %d,%d -> %d", x, y, var[1]);
++	}
++
++	void cmd_j() override {
++		int cx = cali();
++		int cy = cali();
++		if (!tiles)
++			return;
++		// The frame on CG 61 has an 11 by 9 tile opening.
++		for (int row = 0; row < 9; ++row) {
++			for (int col = 0; col < 11; ++col) {
++				int x = cx + col - 5, y = cy + row - 4;
++				int dx = 144 + col * 32, dy = 8 + row * 32;
++				if (x < 0 || x >= side || y < 0 || y >= side) {
++					ags->box_fill(SCREEN_FRONT, dx, dy, dx + 31, dy + 31, map_border_color);
++					continue;
++				}
++				int i = y * side + x;
++				int tile = track[i];
++				if (tile >= 38) {
++					ags->box_fill(SCREEN_FRONT, dx, dy, dx + 31, dy + 31, map_border_color);
++					continue;
++				}
++				SDL_Rect src = {tile % 19 * 32, tile / 19 * 32, 32, 32};
++				ags->blit_cg(SCREEN_FRONT, tiles, &src, dx, dy);
++				if (objects[i] != empty) {
++					int piece = objects[i];
++					SDL_Rect overlay = {piece % 19 * 32, piece / 19 * 32, 32, 32};
++					ags->blit_cg(SCREEN_FRONT, pieces, &overlay, dx, dy);
++				}
++			}
++		}
++		TRACE("J %d,%d", cx, cy);
++	}
++
++public:
++	using NACT_Sys2::NACT_Sys2;
++};
++
++class NACT_Rance4 : public NACT_Sys2 {
+ public:
+ 	NACT_Rance4(const Config& config, const GameId& game_id)
+ 		: NACT_Sys2(config, game_id) {}
+@@ -1105,14 +1261,516 @@ public:
+ 	}
+ };
+ 
++class NACT_Rance4Option final : public NACT_Rance4 {
++	Dri maps;
++	std::vector<uint8_t> cells;
++	std::vector<uint16_t> map_objects;
++	CG sprites, background;
++	bool map_visible = false;
++	bool startup_revealed = false;
++	bool message_drawn = false;
++	bool message_frame_visible = false;
++	int walking_wait = 5;
++
++	// ADV.COM 6670: Y26 selects a message layout, not a font size.
++	void set_message_layout(int mode) {
++		Window& w = text_w[text_window - 1];
++		switch (mode) {
++		case 0: w.reset(103, 295, 631, 391, true, false); break;
++		case 1: w.reset(8, 324, 631, 391, true, false); break;
++		case 2: w.reset(8, 328, 631, 374, true, false); break;
++		case 3: w.reset(103, 295, 551, 391, true, false); break;
++		default: return;
++		}
++		// Keep the ADV.COM line pitch while using larger rendered glyphs.
++		text_style.font_size = mode == 0 ? 22 : 20;
++		text_style.line_space = 0;
++		reset_text_pos(w.sx, w.sy);
++		message_drawn = false;
++	}
++
++	void draw_message_frame() {
++		const Window& w = text_w[text_window - 1];
++		// ADV.COM C54 uses black, two white lines, black, white,
++		// and four black inset lines.
++		ags->draw_window(w.sx - 8, w.sy - 8, w.ex + 8, w.ey + 8, true, 15, 0);
++		message_drawn = true;
++		message_frame_visible = true;
++	}
++
++	void draw_text(std::string_view string, bool wait = false) override {
++		if (!string.empty() && !defining_menu_item() && !message_drawn) {
++			draw_message_frame();
++		}
++		NACT::draw_text(string, wait);
++	}
++
++	// ADV.COM 76AD uses the word at F000:++index and a PIT channel 0
++	// sample. Startup (77FB) seeds the ROM index before programming
++	// channel 0 in mode 0 with a count of FFFF.
++	std::vector<uint8_t> random_bios;
++	uint16_t random_rom_index = 0;
++	uint64_t random_timer_start = 0;
++	uint64_t random_timer_frequency = 0;
++	uint32_t random_pit_hz = 2457600;
++
++	void init_pc98_random() {
++		const char* path = std::getenv("SYSTEM3KAI_PC98_BIOS");
++		if (!path || !*path)
++			return;
++		FILE* fp = fopen(path, "rb");
++		if (fp) {
++			if (fseek(fp, 0, SEEK_END) == 0) {
++				long size = ftell(fp);
++				// PC-98 BIOS dumps cover E8000-FFFFF (96 KiB),
++				// or F0000-FFFFF (64 KiB).
++				if ((size == 0x18000 || size == 0x10000) &&
++				    fseek(fp, size - 0x10000, SEEK_SET) == 0) {
++					random_bios.resize(0x10000);
++					if (fread(random_bios.data(), 1, random_bios.size(), fp) != random_bios.size())
++						random_bios.clear();
++				}
++			}
++			fclose(fp);
++		}
++		if (random_bios.empty()) {
++			WARNING("Rance 4 option: could not read PC-98 BIOS for random generator");
++			return;
++		}
++
++		const char* clock = std::getenv("SYSTEM3KAI_PC98_PIT_HZ");
++		if (clock && std::string_view(clock) == "1996800")
++			random_pit_hz = 1996800;
++		random_timer_frequency = SDL_GetPerformanceFrequency();
++		if (!random_timer_frequency) {
++			random_bios.clear();
++			return;
++		}
++		random_timer_start = SDL_GetPerformanceCounter();
++		// DOS load segment and the pre-start PIT value are unavailable in
++		// a native interpreter. Start with a host-time-derived ROM index.
++		random_rom_index = static_cast<uint16_t>(random_timer_start);
++		TRACE("PC98 random: ROM index %d, PIT %d Hz", random_rom_index, random_pit_hz);
++	}
++
++	uint16_t pc98_random(uint16_t bound) {
++		if (!bound)
++			return 0;
++		if (random_bios.empty()) {
++			if (!seed)
++				seed = 1;
++			return random(bound);
++		}
++
++		++random_rom_index;
++		uint16_t next = static_cast<uint16_t>(random_rom_index + 1);
++		uint16_t word = random_bios[random_rom_index] |
++		                (static_cast<uint16_t>(random_bios[next]) << 8);
++		uint64_t elapsed = SDL_GetPerformanceCounter() - random_timer_start;
++		uint64_t seconds = elapsed / random_timer_frequency;
++		uint64_t fraction = elapsed % random_timer_frequency;
++		uint16_t ticks = static_cast<uint16_t>(
++			(seconds & 0xffff) * random_pit_hz +
++			fraction * random_pit_hz / random_timer_frequency);
++		uint16_t timer = static_cast<uint16_t>(0xffff - ticks);
++		// 16-bit ADD discards carry, followed by unsigned DIV; the
++		// remainder is incremented. The first PIT read is overwritten
++		// by the second in the original routine.
++		uint16_t sum = static_cast<uint16_t>(timer + word);
++		TRACE("PC98 random sample: index=%d timer=%d", random_rom_index, timer);
++		return (sum % bound) + 1;
++	}
++
++	void exec_y(int cmd, int param) override {
++		switch (cmd) {
++		case 2:
++			// ADV.COM 6168 clears variables 1 through 10, regardless
++			// of the argument. Do not clear the scenario's other flags.
++			std::fill(var + 1, var + 11, 0);
++			break;
++		case 4:
++			RND = pc98_random(param);
++			TRACE("RND -> %d (range %d)", RND, param);
++			break;
++		case 6:
++			// ADV.COM 61FF: 1000 snapshots the scenario page cache;
++			// other values load or restore cached pages. Sco loads pages
++			// on demand and preserves its own execution position.
++			break;
++		case 16:
++			// ADV.COM 64EA / 0B5F removes the saved selection outline.
++			// Menu redraw/close already restores the underlying pixels.
++			// The map sprite is independent of that outline.
++			break;
++		case 20:
++			// ADV.COM 65B3 / 426F copies a 32 KiB block between
++			// driver buffers. R4 option uses mode 0 before a full
++			// screen clear and title load. The native renderer composes
++			// directly to the screen and has no PC-98 driver buffer.
++			if (param != 0)
++				WARNING("Rance 4 option: unverified Y 20,%d", param);
++			break;
++		case 25:
++			// ADV.COM 65E2 selects the right or bottom menu.
++			if (param == 0)
++				menu_w[menu_window - 1].reset(432, 32, 576, 292, true, true);
++			else
++				menu_w[menu_window - 1].reset(16, 342, 631, 391, false, true);
++			break;
++		case 26:
++			set_message_layout(param);
++			break;
++		case 7:
++			// ADV.COM 6248 defines three graphics clear rectangles.
++			if (param == 0 || param == 1 || param == 2) {
++				ags->box_fill(SCREEN_FRONT, 0, 0, param == 1 ? 447 : 639,
++					param == 0 ? 399 : param == 1 ? 287 : 336, 0);
++				if (param == 0) {
++					map_visible = false;
++					message_frame_visible = false;
++							}
++				message_drawn = false;
++			}
++			break;
++		case 40:
++			// ADV.COM 6860 and AGS_16.COM 53A-665: sixteen
++			// palette steps, with either one or four retraces per step.
++			if (param >= 0 && param <= 7) {
++				bool white = param >= 4;
++				bool hide = (param & 1) != 0;
++				bool slow = param == 0 || param == 1 || param == 4 || param == 7;
++				ags->set_fade_color(white);
++				for (int i = 1; i <= 16 && !terminate; ++i) {
++					ags->set_fade_level(std::min(15, hide ? i : 16 - i) * 17);
++					sys_sleep(slow ? 72 : 18);
++				}
++			}
++			break;
++		case 32:
++			cmd_k();
++			break;
++		default:
++			NACT_Sys2::exec_y(cmd, param);
++			break;
++		}
++	}
++	int sprite_x = 0, sprite_y = 0, sprite_frame = -1;
++
++	void draw_sprite(int frame, int x, int y) {
++		sprite_x = x;
++		sprite_y = y;
++		sprite_frame = frame;
++		SDL_Rect src = {frame % 4 * 64, frame / 4 * 64, 64, 64};
++		ags->blit_cg(SCREEN_FRONT, sprites, &src, x, y);
++	}
++
++	void restore_message_area(int index) {
++		const Window& w = text_w[index - 1];
++		// PC-98 text VRAM overlays the full map. Restore the underlying
++		// graphics, including the outside of the text frame and Push glyph.
++		int top = std::max(0, w.sy - 8);
++		SDL_Rect area = {0, top, 640, 400 - top};
++		ags->blit_cg(SCREEN_FRONT, background, &area, 0, top);
++		if (sprite_frame >= 0 && sprite_y + 64 > top)
++			draw_sprite(sprite_frame, sprite_x, sprite_y);
++	}
++
++	void clear_text_window(int index, bool erase) override {
++		if (erase) {
++			if (map_visible && background) {
++				restore_message_area(index);
++				message_frame_visible = false;
++			} else if (message_drawn || message_frame_visible) {
++				const Window& w = text_w[index - 1];
++				ags->draw_window(w.sx - 8, w.sy - 8, w.ex + 8, w.ey + 8, true, 15, 0);
++				message_frame_visible = true;
++			}
++		}
++		message_drawn = false;
++		NACT::clear_text_window(index, false);
++		reset_text_pos(text_w[index - 1].sx, text_w[index - 1].sy);
++	}
++
++public:
++	NACT_Rance4Option(const Config& config, const GameId& id)
++		: NACT_Rance4(config, id) {
++		maps.open("AMAP.DAT");
++		set_message_layout(0);
++		init_pc98_random();
++	}
++
++	// ADV.COM 2FC9: D0 saves a screen rectangle, D1 restores it,
++	// and D3 sets the destination for the next CG operation.
++	CG saved_cg[10];
++	SDL_Point saved_pos[10] = {};
++	SDL_Point saved_size[10] = {};
++	SDL_Point saved_native_pos[10] = {};
++	int saved_page[10] = {};
++	uint8 sf_direction = 0;
++
++	void cmd_d() override {
++		int operation = cali();
++		int a = cali();
++		int b = cali();
++		TRACE("D %d,%d,%d:", operation, a, b);
++		switch (operation) {
++		case 0:
++			if (b < 10) {
++				// The CG supplies the rectangle dimensions. The pixels
++				// saved by the driver come from the visible screen.
++				if (saved_page[b] != a || !saved_size[b].x) {
++					CG shape = ags->load_cg_surface(a, -1, CG_EXTRACT_CG);
++					if (!shape) {
++						saved_cg[b] = CG();
++						saved_size[b] = {0, 0};
++						break;
++					}
++					saved_page[b] = a;
++					saved_size[b] = {shape.width(), shape.height()};
++					saved_native_pos[b] = {shape.x, shape.y};
++				}
++				int x = ags->cg_dest ? ags->cg_dest->x : saved_native_pos[b].x;
++				int y = ags->cg_dest ? ags->cg_dest->y : saved_native_pos[b].y;
++				saved_cg[b] = CG();
++				if (x < 0 || y < 0 || x >= 640 || y >= 400)
++					break;
++				int width = std::min(saved_size[b].x, 640 - x);
++				int height = std::min(saved_size[b].y, 400 - y);
++				saved_pos[b] = {x, y};
++				saved_cg[b] = ags->save_rect(x, y, width, height);
++			}
++			break;
++		case 1:
++			if (b < 10 && saved_cg[b]) {
++				ags->blit_cg(SCREEN_FRONT, saved_cg[b], nullptr,
++				             saved_pos[b].x, saved_pos[b].y);
++			}
++			break;
++		case 3:
++			ags->cg_dest = SDL_Point{a & 0xfff8, b};
++			break;
++		default:
++			WARNING("Rance 4 option: unsupported D %d,%d,%d", operation, a, b);
++			break;
++		}
++	}
++
++	void cmd_e() override {
++		int mode = cali();
++		int operation = cali();
++		int x = cali(), y = cali(), tile = cali(), flags = cali();
++		TRACE("E %d,%d,%d,%d,%d,%d:", mode, operation, x, y, tile, flags);
++		// ADV.COM 4D76 / 4E4C restores the map graphics from its
++		// backing buffer for E 4,1. Leave the text area intact.
++		if (mode == 4 && operation == 1 && background) {
++			SDL_Rect area = {0, 0, 640, 320};
++			ags->blit_cg(SCREEN_FRONT, background, &area, 0, 0);
++			sprite_frame = -1;
++			return;
++		}
++		WARNING("Rance 4 option: unsupported E %d,%d,%d,%d,%d,%d", mode, operation, x, y, tile, flags);
++	}
++
++	void cmd_u() override {
++		// A transparent CG can overwrite the message frame as well.
++		NACT_Sys2::cmd_u();
++		message_drawn = false;
++	}
++
++	void cmd_g() override {
++		int page = cali();
++		TRACE("G %d:", page);
++		CG previous;
++		bool reveal_title = page == 33 && !startup_revealed;
++		if (reveal_title)
++			previous = ags->save_rect(0, 0, 640, 400);
++		load_cg(page, -1);
++		if (reveal_title) {
++			startup_revealed = true;
++			CG next = ags->save_rect(0, 0, 640, 400);
++			// Reveal the loaded image from left to right.
++			for (int x = 0; x < 640 && !terminate; x += 16) {
++				SDL_Rect remaining = {x + 16, 0, 640 - x - 16, 400};
++				if (remaining.w > 0)
++					ags->blit_cg(SCREEN_FRONT, previous, &remaining, remaining.x, 0);
++				SDL_Rect strip = {x, 0, 16, 400};
++				ags->blit_cg(SCREEN_FRONT, next, &strip, x, 0);
++				sys_sleep(16);
++			}
++		}
++		message_drawn = false;
++		message_frame_visible = false;
++		map_visible = page == 39 || page == 40;
++		if (map_visible) {
++			background = ags->save_rect(0, 0, 640, 400);
++			sprite_frame = -1;
++		}
++	}
++
++	void cmd_k() override {
++		if (sco.page() == 4)
++			TRACE("SF K waiting");
++		// SF Rance advances by two coordinate units per direction.
++		// Wait for release before accepting the same held direction again.
++		if (sco.page() == 4 && sf_direction) {
++			while (!terminate && (get_key() & 0x0f) == sf_direction)
++				sys_sleep(16);
++			sf_direction = 0;
++		} else if (sco.page() != 4) {
++			sf_direction = 0;
++		}
++		if (map_visible && background) {
++			restore_message_area(text_window);
++			message_drawn = false;
++		}
++		while (!terminate) {
++			uint8 key = get_key() & 0x1f;
++			// ADV.COM passes the full key mask to the scenario. Its
++			// movement loop resolves diagonals and cancels opposite keys.
++			if (key) {
++				if (sco.page() == 4)
++					sf_direction = key & 0x0f;
++				var[1] = key;
++				if (key == 0x10)
++					wait_key_release(0x10);
++				break;
++			}
++			sys_sleep(16);
++		}
++		TRACE("K -> %d", var[1]);
++	}
++
++	void select_map(int page) override {
++		cells = (page == 1 || page == 2) ? maps.load(page) : std::vector<uint8_t>{};
++		if (cells.size() < 12 * 8 * 2)
++			sys_error("Cannot load AMAP.DAT page %d", page);
++		map_objects.assign(12 * 8, 0xffff);
++		background = ags->save_rect(0, 0, 640, 400);
++		map_visible = true;
++		sprite_frame = -1;
++		if (!sprites) {
++			sprites = ags->load_cg_surface(38, -1, CG_GET_PALETTE | CG_EXTRACT_PALETTE | CG_EXTRACT_CG);
++			if (!sprites || sprites.width() < 256 || sprites.height() < 192)
++				sys_error("Invalid option disk sprite sheet");
++			sdl::SetSurfaceColorKey(sprites.surface(), true, surface_line(sprites.surface(), 0)[0]);
++		}
++	}
++
++	void cmd_t() override {
++		int x = cali();
++		int y = cali();
++		int tile = cali() & 0xff;
++		// ADV.COM 438A: FE clears all overrides, FF clears one.
++		if (map_objects.empty())
++			map_objects.assign(12 * 8, 0xffff);
++		if (tile == 0xfe)
++			std::fill(map_objects.begin(), map_objects.end(), 0xffff);
++		else if (x < 12 && y < 8)
++			map_objects[y * 12 + x] = tile == 0xff ? 0xffff : tile;
++		TRACE("T %d,%d,%d", x, y, tile);
++	}
++
++	void cmd_n() override {
++		int x = cali();
++		int y = cali();
++		// Each cell contains an event number and two flags (solid, interactive).
++		var[1] = var[3] = 0;
++		var[2] = 1;
++		// ADV.COM 488C indexes the dynamic layer first, then AMAP.
++		if (!cells.empty() && x < 12 && y < 8) {
++			int cell = 12 * y + x;
++			if (!map_objects.empty() && map_objects[cell] != 0xffff) {
++				var[1] = map_objects[cell];
++				var[2] = var[3] = 1;
++			} else {
++				var[1] = cells[cell * 2];
++				var[2] = cells[cell * 2 + 1] & 1;
++				var[3] = (cells[cell * 2 + 1] >> 1) & 1;
++			}
++		}
++		TRACE("N %d,%d -> %d,%d,%d", x, y, var[1], var[2], var[3]);
++	}
++
++	void cmd_o() override {
++		int x = cali();
++		int y = cali();
++		int action = cali();
++		// ADV.COM 43ED-441A changes the walking wait with O ...,32+n.
++		if (action >= 0x20 && action < 0x30) {
++			walking_wait = action - 0x20;
++			return;
++		}
++		if (action >= 0x30 && action < 0x40)
++			return;
++		if (!background || x < 1 || x > 10 || y < 1 || y > 6)
++			return;
++		int dx = (x - 1) * 64, dy = (y - 1) * 64;
++		// Restore the last drawn sprite, which may straddle two tiles.
++		if (sprite_frame >= 0) {
++			SDL_Rect previous = {sprite_x, sprite_y, 64, 64};
++			ags->blit_cg(SCREEN_FRONT, background, &previous, sprite_x, sprite_y);
++			sprite_frame = -1;
++		}
++		SDL_Rect tile = {dx, dy, 64, 64};
++		ags->blit_cg(SCREEN_FRONT, background, &tile, dx, dy);
++		if (action >= 0x40) {
++			sprite_frame = -1;
++			return;
++		}
++		int frame;
++		switch (action & 15) {
++		case 1: frame = 7; break;
++		case 2: frame = 1; break;
++		case 4: frame = 4; break;
++		case 8: frame = 10; break;
++		default: return;
++		}
++		// ADV.COM 445E maps directions to the middle walking frame.
++		// 4550/4611/46D2/4793 move in four 16-pixel increments.
++		if (action & 16) {
++			draw_sprite(frame, dx, dy);
++			return;
++		}
++		int step_x = 0, step_y = 0;
++		switch (action & 15) {
++		case 1: step_y = -16; break;
++		case 2: step_y = 16; break;
++		case 4: step_x = -16; break;
++		case 8: step_x = 16; break;
++		}
++		int previous_x = dx, previous_y = dy;
++		const int offsets[] = {-1, 0, 1, 0};
++		// Distribute the movement time evenly over the four 16-pixel steps.
++		const int total_ms = (walking_wait + std::max(0, walking_wait - 2) +
++		                      std::max(0, walking_wait - 4)) * 45;
++		const int step_ms = (total_ms + 3) / 4;
++		for (int i = 0; i < 4 && !terminate; ++i) {
++			if (i != 0) {
++				SDL_Rect old = {previous_x, previous_y, 64, 64};
++				ags->blit_cg(SCREEN_FRONT, background, &old, previous_x, previous_y);
++				previous_x += step_x;
++				previous_y += step_y;
++			}
++			int pose = frame + offsets[i];
++			draw_sprite(pose, previous_x, previous_y);
++			if (step_ms)
++				sys_sleep(step_ms);
++		}
++		TRACE("O %d,%d,%d -> %d,%d", x, y, action, previous_x, previous_y);
++	}
++};
++
+ }  // namespace
+ 
+ // static
+ NACT* NACT::create_system2(const Config& config, const GameId& game_id)
+ {
+ 	switch (game_id.game) {
+-	case GameId::RANCE4:
++	case GameId::RANCE3_HINT:
++		return new NACT_Rance3Hint(config, game_id);
+ 	case GameId::RANCE4_OPT:
++		return new NACT_Rance4Option(config, game_id);
++	case GameId::RANCE4:
+ 		return new NACT_Rance4(config, game_id);
+ 	default:
+ 		return new NACT_Sys2(config, game_id);
+diff --git a/src/sys/nact_window.cpp b/src/sys/nact_window.cpp
+index 97ea9c061095f4d399b9e5cc2bf5304273241162..397c9b749fb07e2da1af43ae6f633a5b857bfe09 100644
+--- a/src/sys/nact_window.cpp
++++ b/src/sys/nact_window.cpp
+@@ -69,7 +69,7 @@ void NACT::init_windows()
+ 			menu_w[i].reset(452, 14, 627, 214, false, true);
+ 			break;
+ 		case GameId::TOUSHIN_HINT:
+-			text_w[i].reset(8, 311, 623, 391, false, false);
++			text_w[i].reset(8, 311, 623, 391, true, false);
+ 			menu_w[i].reset(452, 14, 627, 214, true, true);
+ 			break;
+ 		case GameId::LITTLE_VAMPIRE:
+@@ -131,7 +131,7 @@ void NACT::clear_text_window(int index, bool erase)
+ 	Window& w = text_w[index - 1];
+ 
+ 	if (erase) {
+-		if (w.frame && ags->is_faded()) {
++		if (w.frame && (ags->is_faded() || game_id.is(GameId::TOUSHIN_HINT))) {
+ 			ags->draw_window(w.sx - 8, w.sy - 8, w.ex + 8, w.ey + 8, true, text_style.frame_color, text_style.back_color);
+ 		} else {
+ 			ags->box_fill(SCREEN_FRONT, w.sx, w.sy, w.ex, w.ey, text_style.back_color);
+@@ -222,32 +222,54 @@ void NACT::clear_menu_lines()
+ 	pending_menu_line.reset();
+ }
+ 
+-void NACT::draw_menu_lines(int index)
++int NACT::draw_menu_lines(int index, int selected)
+ {
+ 	Window &w = menu_w[index - 1];
+ 
+-	int y = w.sy + MENU_TEXT_MARGIN;
++	bool toushin = game_id.is(GameId::TOUSHIN_HINT);
++	int y = w.sy + (toushin ? 0 : MENU_TEXT_MARGIN);
++	int selected_end = w.sx;
++	int row = 0;
+ 	for (const std::u16string& line : menu_lines) {
+-		ags->draw_text(SCREEN_FRONT, w.sx + MENU_TEXT_MARGIN, y, line, menu_style.font_size, menu_style.font_color);
+-		y += menu_style.font_size + menu_style.line_space;
++		int end = ags->draw_text(SCREEN_FRONT, w.sx + (toushin ? 0 : MENU_TEXT_MARGIN), y, line, menu_style.font_size, menu_style.font_color);
++		if (row++ == selected) selected_end = end;
++		y += toushin ? 20 : menu_style.font_size + menu_style.line_space;
+ 	}
++	return selected_end;
+ }
+ 
+ int NACT::menu_window_bottom(int index)
+ {
+ 	Window &w = menu_w[index - 1];
++	if (game_id.is(GameId::TOUSHIN_HINT)) return w.ey;
+ 	if (menu_fix)
+ 		return w.ey;
+ 	return w.sy + static_cast<int>(menu_lines.size()) * (menu_style.font_size + menu_style.line_space) - 1;
+ }
+ 
+-void NACT::open_menu_window(int index)
++void NACT::open_menu_window(int index, int selected)
+ {
+ 	Window &w = menu_w[index - 1];
+ 	int sx = w.sx;
+ 	int sy = w.sy;
+ 	int ex = w.ex;
+ 	int ey = menu_window_bottom(index);
++	if (game_id.is(GameId::TOUSHIN_HINT)) {
++		int left = std::max(0, sx - 8), top = std::max(0, sy - 8);
++		w.screen = ags->save_rect(left, top, ex - left + 1, ey - top + 1);
++		ags->box_fill(SCREEN_FRONT, left, top, ex, ey, menu_style.back_color);
++		ags->box_line(SCREEN_FRONT, left, top, ex, ey, menu_style.frame_color);
++		if (ex - left > 8 && ey - top > 8)
++			ags->box_line(SCREEN_FRONT, left + 4, top + 4, ex - 4, ey - 4, menu_style.frame_color);
++		draw_menu_lines(index);
++		int cursor_width = 8;
++		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
++			for (char16_t ch : menu_lines[selected]) cursor_width += ch < 0x100 ? 8 : 16;
++			int y = sy + selected * 20;
++			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex - 1, sx + cursor_width), y + 19, 29);
++		}
++		return;
++	}
+ 	int wsx = sx - (w.frame ? 8 : 0);
+ 	int wsy = sy - (w.frame ? 8 : 0);
+ 	int wex = ex + (w.frame ? 8 : 0);
+@@ -260,8 +282,17 @@ void NACT::open_menu_window(int index)
+ 	}
+ 
+ 	ags->draw_window(wsx, wsy, wex, wey, w.frame, menu_style.frame_color, menu_style.back_color);
+-	draw_menu_lines(index);
+-	ags->box_line(SCREEN_FRONT, sx, sy, ex, sy + menu_style.font_size + 3, menu_style.frame_color);
++	if (game_id.is(GameId::RANCE2_HINT)) {
++		int end = draw_menu_lines(index, selected);
++		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
++			int y = sy + (menu_style.font_size + menu_style.line_space) * selected;
++			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex, end + MENU_TEXT_MARGIN - 1),
++			              y + menu_style.font_size + 3, ags->palette_color(255, 255, 0)); // bright yellow
++		}
++	} else {
++		draw_menu_lines(index);
++		ags->box_line(SCREEN_FRONT, sx, sy, ex, sy + menu_style.font_size + 3, menu_style.frame_color);
++	}
+ 	ags->invalidate_screen(wsx, wsy, wwidth, wheight);
+ }
+ 
+@@ -272,12 +303,27 @@ void NACT::redraw_menu_window(int index, int selected)
+ 	int sy = w.sy;
+ 	int ex = w.ex;
+ 	int ey = menu_window_bottom(index);
++	if (game_id.is(GameId::TOUSHIN_HINT)) {
++		// The original cursor spans one 16-pixel text row.
++		if (w.screen) ags->restore_rect(w.screen);
++		open_menu_window(index, selected);
++		return;
++	}
+ 	int width = ex - sx + 1;
+ 	int height = ey - sy + 1;
+ 
+ 	ags->box_fill(SCREEN_FRONT, sx, sy, ex, ey, menu_style.back_color);
+-	draw_menu_lines(index);
+-	ags->box_line(SCREEN_FRONT, sx, sy + (menu_style.font_size + 4) * selected, ex, sy + (menu_style.font_size + 4) * (selected + 1) - 1, menu_style.frame_color);
++	if (game_id.is(GameId::RANCE2_HINT)) {
++		int end = draw_menu_lines(index, selected);
++		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
++			int y = sy + (menu_style.font_size + menu_style.line_space) * selected;
++			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex, end + MENU_TEXT_MARGIN - 1),
++			              y + menu_style.font_size + 3, ags->palette_color(255, 255, 0));
++		}
++	} else {
++		draw_menu_lines(index);
++		ags->box_line(SCREEN_FRONT, sx, sy + (menu_style.font_size + 4) * selected, ex, sy + (menu_style.font_size + 4) * (selected + 1) - 1, menu_style.frame_color);
++	}
+ 	ags->invalidate_screen(sx, sy, width, height);
+ }
+ 
+diff --git a/src/sys/scenario.cpp b/src/sys/scenario.cpp
+index 027ab4304f84c56ca5e12474441074524db0efc6..4df3f1daa17a7dc8f8a47515c6b4bde045007e49 100644
+--- a/src/sys/scenario.cpp
++++ b/src/sys/scenario.cpp
+@@ -4,13 +4,20 @@
+ #include "common.h"
+ #include "encoding.h"
+ 
++uint8_t Scenario::getd()
++{
++	if (!data_ || addr_ < 0 || static_cast<size_t>(addr_) >= data_size_)
++		sys_error("Scenario read outside page %d at %04x (command %04x)", page_, addr_, cmd_addr_);
++	return data_[addr_++];
++}
++
+ uint8_t Scenario::fetch_command()
+ {
+ 	if (addr_ < 2 || static_cast<size_t>(addr_) >= data_size_)
+ 		sys_error("Scenario error: invalid address %d:%04x", page_, addr_);
+ 
+ 	// Skip SysEng's "new style" marker
+-	if (page_ == 0 && addr_ == 2 && data_[2] == 'R' && data_[3] == 'E' && data_[4] == 'V')
++	if (page_ == 0 && addr_ == 2 && data_size_ >= 5 && data_[2] == 'R' && data_[3] == 'E' && data_[4] == 'V')
+ 		addr_ = 5;
+ 
+ 	update_cmd_addr();
+diff --git a/src/sys/scenario.h b/src/sys/scenario.h
+index eb18648a09f36fc4bda75abdf3ed29197f2b9b67..dcfcccf797c51046e1dc60169e5271ca0ad8d728 100644
+--- a/src/sys/scenario.h
++++ b/src/sys/scenario.h
+@@ -27,7 +27,7 @@ public:
+ 	uint8_t fetch_command();
+ 	void update_cmd_addr() { cmd_addr_ = addr_; }
+ 
+-	uint8_t getd() { return data_[addr_++]; }
++	uint8_t getd();
+ 	uint16_t getw() {
+ 		uint16_t w = data_[addr_++];
+ 		w |= data_[addr_++] << 8;
+diff --git a/src/sys/system35_mixer.h b/src/sys/system35_mixer.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8da7f65a322d4c6f048a18a16ed1ed5dc0fb4344
+--- /dev/null
++++ b/src/sys/system35_mixer.h
+@@ -0,0 +1,99 @@
++// SDL_mixer adapter following xsystem35-sdl2/src/midi.sdlmixer.c and
++// mixer.sdl2mixer.c (Copyright 2019, 2026 kichikuou, GPL-2.0-or-later).
++// SDL_mixer owns the device. Other System3 audio is added in post-mix.
++#pragma once
++#include <vector>
++#include <utility>
++#include "sdl_compat.h"
++
++class System35Mixer {
++#if SYSTEM3_SDL_VERSION == 2
++	void* lib = nullptr;
++	void* music = nullptr;
++	std::vector<Uint8> bytes;
++	int (*open_audio)(int, Uint16, int, int, const char*, int) = nullptr;
++	void (*close_audio)() = nullptr;
++	void (*post)(void (*)(void*, Uint8*, int), void*) = nullptr;
++	void* (*load)(SDL_RWops*, int, int) = nullptr;
++	int (*play_music)(void*, int) = nullptr;
++	int (*halt)() = nullptr;
++	void (*free_music)(void*) = nullptr;
++	int (*is_playing)() = nullptr;
++	bool opened = false;
++	template<class T> bool bind(T& fn, const char* name) {
++		fn = reinterpret_cast<T>(SDL_LoadFunction(lib, name));
++		return fn != nullptr;
++	}
++#endif
++public:
++	bool open(int rate, void (*callback)(void*, Uint8*, int)) {
++#if SYSTEM3_SDL_VERSION == 2
++		const char* custom = SDL_getenv("SYSTEM3KAI_SDL_MIXER");
++		for (const char* name : {custom, "libSDL2_mixer-2.0.so.0", "libSDL2_mixer.so", "SDL2_mixer.dll", "libSDL2_mixer.dylib"}) {
++			if (lib || (name && *name && (lib = SDL_LoadObject(name)))) break;
++		}
++		if (!lib) return false;
++		if (!bind(open_audio,"Mix_OpenAudioDevice") || !bind(close_audio,"Mix_CloseAudio") ||
++		    !bind(post,"Mix_SetPostMix") || !bind(load,"Mix_LoadMUSType_RW") ||
++		    !bind(play_music,"Mix_PlayMusic") || !bind(halt,"Mix_HaltMusic") ||
++		    !bind(free_music,"Mix_FreeMusic") || !bind(is_playing,"Mix_PlayingMusic") ||
++		    open_audio(rate, AUDIO_S16SYS, 2, 4096, nullptr, 0) < 0) {
++			SDL_UnloadObject(lib); lib = nullptr; return false;
++		}
++		opened = true;
++		post(callback, nullptr);
++		return true;
++#else
++		(void)rate; (void)callback; return false;
++#endif
++	}
++	bool active() const {
++#if SYSTEM3_SDL_VERSION == 2
++		return opened;
++#else
++		return false;
++#endif
++	}
++	bool play(std::vector<Uint8> data, int loops) {
++#if SYSTEM3_SDL_VERSION == 2
++		if (!opened || data.empty() || data.size() > 0x7fffffff) return false;
++		stop();
++		bytes = std::move(data);
++		auto rw = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
++		if (!rw) { bytes.clear(); return false; }
++		music = load(rw, 4 /* MUS_MID */, 1);
++		if (!music || play_music(music, loops > 0 ? loops - 1 : -1) < 0) {
++			stop(); return false;
++		}
++		return true;
++#else
++		(void)data; (void)loops; return false;
++#endif
++	}
++	bool has_music() const {
++#if SYSTEM3_SDL_VERSION == 2
++		return music != nullptr;
++#else
++		return false;
++#endif
++	}
++	bool playing() const {
++#if SYSTEM3_SDL_VERSION == 2
++		return music && is_playing();
++#else
++		return false;
++#endif
++	}
++	void stop() {
++#if SYSTEM3_SDL_VERSION == 2
++		if (music) { halt(); free_music(music); music = nullptr; }
++		bytes.clear();
++#endif
++	}
++	void close() {
++#if SYSTEM3_SDL_VERSION == 2
++		if (opened) { stop(); post(nullptr, nullptr); close_audio(); opened = false; }
++		// Keep the module loaded while its MIDI backend may retain global types.
++#endif
++	}
++};
+diff --git a/src/sys/toushin_intro.h b/src/sys/toushin_intro.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6497c78d4951467c4f98488b062c48ec4a2537f6
+--- /dev/null
++++ b/src/sys/toushin_intro.h
+@@ -0,0 +1,49 @@
++// Text and blank lines from ADV.COM, offsets 2600–2acc.
++#pragma once
++static constexpr const char16_t* toushin_intro_lines[] = {
++	u"強者のための闘神大会",
++	u"",
++	u"　年一度の闘神大会に様々な勇者が集い戦いを繰り広げる",
++	u"　『闘神大会ルール』",
++	u"　闘神大会は、闘神都市で毎年おこなわれている戦士どうしの",
++	u"　トーナメント形式の大会である",
++	u"",
++	u"　【闘神大会の出場資格】",
++	u"　　　　１：ある程度の戦闘力のある戦士",
++	u"　　　　２：美しい女性のパートナーがいること",
++	u"　　　　　（本人が女性の場合はパートナーを兼ねることも可）",
++	u"　　　　３：大会期間中の滞在費を自己負担できること",
++	u"",
++	u"　【一試合勝つことの褒賞】",
++	u"　　　　１：相手のパートナーを一晩自由にできる権利",
++	u"　　　　２：賞金１０００Ｇｏｌｄ",
++	u"　　　　３：体力増強剤と気力増強剤を各一つづつ",
++	u"",
++	u"　【優勝した時の褒賞】",
++	u"　　　　１：将軍の地位がもらえる",
++	u"　　　　２：闘神の館でパートナーと共に生涯何不自由なく暮らせる",
++	u"　　　　３：ＧｏｌｄＣａｒｄを貰える",
++	u"　　　　４：賞金１００００Ｇｏｌｄ",
++	u"　　　　５：各種アイテム",
++	u"",
++	u"　【試合のルール】",
++	u"　　　　・闘神大会の試合は一対一の対決",
++	u"　　　　・武器は個人で携帯できる範囲で可能",
++	u"　　　　・勝敗は相手が死ぬか降伏した時に決定する",
++	u"",
++	u"",
++	u"　－以上－",
++	u"",
++	u"",
++	u"",
++	u"",
++	u"",
++	u"",
++	u"",
++	u"",
++	u"　　　　　都市に人々が集う・・・　闘神大会が始まったのだ",
++	u"　　　　　皆、様々な冒険をくぐり抜けた強者達",
++	u"　　　　　彼等はその大会に優勝し「将軍」という地位を目指す",
++	u"　　　　　美しいパートナーと共に・・・",
++	u"　　　　　限界を超えた戦いが今始まろうとしている・・・",
++};
+diff --git a/src/sys/toushin_map.h b/src/sys/toushin_map.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca671a42e5132eb0bdeee55c29a13571ebecd8d6
+--- /dev/null
++++ b/src/sys/toushin_map.h
+@@ -0,0 +1,53 @@
++#pragma once
++#include <cstdint>
++#include <vector>
++
++namespace toushin_map {
++struct Step {
++	int x, y, direction, cell;
++	bool moved;
++};
++
++inline int event_code(const std::vector<uint8_t>& table, unsigned cell)
++{
++	unsigned index = cell * 4;
++	return index + 3 < table.size() ? table[index + 3] : 0;
++}
++
++// ADV.COM 1afc: wait four steps initially, then check every step.
++// A zero counter disables encounters for this movement session.
++struct Encounter {
++	uint16_t counter;
++	int remaining = 4;
++	bool needs_roll() {
++		if (!counter || --remaining != 0) return false;
++		remaining = 1;
++		++counter;
++		return true;
++	}
++	bool triggers(unsigned roll) const { return roll < counter; }
++};
++
++// Direction codes in ADV.COM 19d0–1a62: left, down, right, up.
++inline Step step(const std::vector<uint8_t>& map, const std::vector<uint8_t>& table,
++                 int x, int y, uint8_t key, int direction)
++{
++	Step result{x, y, direction, 0, false};
++	int nx = x, ny = y;
++	if (key & 1) { --ny; result.direction = 6; }
++	else if (key & 2) { ++ny; result.direction = 2; }
++	else if (key & 4) { --nx; result.direction = 0; }
++	else if (key & 8) { ++nx; result.direction = 4; }
++	else return result;
++	if (nx < 0 || ny < 0 || nx >= 100 || ny >= 100 ||
++	    map.size() < 10000) return result;
++	int cell = map[ny * 100 + nx];
++	unsigned index = unsigned(cell) * 4;
++	if (index + 3 >= table.size() || table[index + 2]) return result;
++	result.x = nx;
++	result.y = ny;
++	result.cell = cell;
++	result.moved = true;
++	return result;
++}
++}
+diff --git a/src/sys/toushin_tiles.h b/src/sys/toushin_tiles.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d68f70da161bd2f3e549e5d38cd9b3d6ac9f4119
+--- /dev/null
++++ b/src/sys/toushin_tiles.h
+@@ -0,0 +1,39 @@
++// Local reference-derived patterns for Toushin map preview.
++#pragma once
++#include <cstdint>
++static constexpr uint8_t toushin_wall[256] = {
++	8,8,8,8,8,0,8,7,8,7,0,0,0,7,8,8,
++	0,8,8,8,0,8,7,8,8,8,8,0,0,0,0,0,
++	7,0,0,0,0,8,8,8,8,8,8,0,7,7,7,7,
++	7,7,7,7,0,8,8,8,8,8,8,0,7,8,7,8,
++	8,7,8,7,7,0,8,8,8,0,0,0,0,7,8,7,
++	8,8,8,8,7,0,0,0,0,7,7,7,0,0,7,8,
++	8,8,8,8,8,0,0,7,7,7,7,8,7,8,0,8,
++	0,8,8,8,8,0,7,7,8,7,8,7,8,7,8,0,
++	0,0,0,0,0,0,7,8,7,8,8,8,8,8,8,0,
++	7,7,7,7,7,7,0,7,8,8,8,8,8,8,0,7,
++	7,8,7,8,7,8,0,0,8,8,8,8,8,0,0,7,
++	8,7,8,8,8,8,8,0,0,0,8,8,0,0,0,0,
++	0,0,8,8,8,8,8,0,7,7,0,0,7,7,7,7,
++	7,7,0,0,0,0,0,7,7,8,0,7,7,8,7,8,
++	8,7,8,7,0,0,7,7,8,7,0,7,8,7,8,7,
++	8,8,8,8,7,0,7,8,7,8,0,7,7,8,8,8,
++};
++static constexpr uint8_t toushin_floor[256] = {
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++	8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,
++	0,8,0,8,0,8,0,8,0,8,0,8,0,8,0,8,
++};

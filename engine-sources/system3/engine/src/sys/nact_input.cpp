@@ -54,6 +54,21 @@ void NACT::handle_event(SDL_Event e)
 		break;
 	}
 
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	case SDL_EVENT_MOUSE_BUTTON_DOWN:
+#else
+	case SDL_MOUSEBUTTONDOWN:
+#endif
+	{
+		// A click may arrive without a preceding motion event.
+		float render_x, render_y;
+		sdl::RenderCoordinatesFromWindow(g_renderer, e.button.x, e.button.y,
+			&render_x, &render_y);
+		mousex = render_x * ags->screen_width / ags->window_width;
+		mousey = render_y * ags->screen_height / ags->window_height;
+		break;
+	}
+
 	case sdl::EVENT_MOUSE_WHEEL:
 		wheel += e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
 		break;

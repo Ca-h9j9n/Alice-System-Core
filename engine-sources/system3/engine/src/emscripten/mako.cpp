@@ -9,6 +9,7 @@
 #include "mako.h"
 #include "fm/mako_ymfm.h"
 #include "dri.h"
+#include "game_id.h"
 
 namespace {
 
@@ -28,7 +29,7 @@ MAKO::MAKO(const Config& config, const GameId& game_id) :
 	game_id(game_id)
 {
 	g_mako = this;
-	amus.open("AMUS.DAT");
+	amus.open(game_id.is(GameId::RANCE2_HINT) ? "GMUS.DAT" : "AMUS.DAT");
 	awav.open("AWAV.DAT");
 	amse.open("AMSE.DAT");
 	mda.open("AMUS.MDA");
@@ -54,11 +55,11 @@ void MAKO::play_music(int page)
 		EM_ASM_ARGS({ xsystem35.cdPlayer.play($0, $1); },
 					cd_track[page] + 1, next_loop ? 0 : 1);
 	} else {
-		std::vector<uint8_t> data = amus.load(page);
+		std::vector<uint8_t> data = amus.load_fm(game_id, page);
 		if (data.empty())
 			return;
 		int rate = EM_ASM_INT({ return xsystem35.audio.enable_audio_hook(); });
-		fm = std::make_unique<MakoYmfm>(rate, std::move(data));
+		fm = std::make_unique<MakoYmfm>(rate, std::move(data), game_id.is(GameId::TOUSHIN_HINT));
 	}
 
 	current_music = page;

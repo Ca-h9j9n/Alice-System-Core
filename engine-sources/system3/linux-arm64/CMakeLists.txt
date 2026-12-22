@@ -160,3 +160,9 @@ set_target_properties(system3_libretro PROPERTIES
   SKIP_BUILD_RPATH ON
   INSTALL_RPATH ""
 )
+
+# Host GCC may link newer glibc defaults. Pin these calls to Bookworm symbols.
+target_sources(system3_libretro PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bookworm_compat.c")
+target_link_options(system3_libretro PRIVATE
+  "-Wl,--wrap=__isoc23_sscanf" "-Wl,--wrap=__isoc23_strtol"
+  "-Wl,--wrap=fmod" "-Wl,--wrap=fmodf")

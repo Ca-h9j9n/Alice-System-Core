@@ -69,7 +69,7 @@ void NACT::init_windows()
 			menu_w[i].reset(452, 14, 627, 214, false, true);
 			break;
 		case GameId::TOUSHIN_HINT:
-			text_w[i].reset(8, 311, 623, 391, false, false);
+			text_w[i].reset(8, 311, 623, 391, true, false);
 			menu_w[i].reset(452, 14, 627, 214, true, true);
 			break;
 		case GameId::LITTLE_VAMPIRE:
@@ -131,7 +131,7 @@ void NACT::clear_text_window(int index, bool erase)
 	Window& w = text_w[index - 1];
 
 	if (erase) {
-		if (w.frame && ags->is_faded()) {
+		if (w.frame && (ags->is_faded() || game_id.is(GameId::TOUSHIN_HINT))) {
 			ags->draw_window(w.sx - 8, w.sy - 8, w.ex + 8, w.ey + 8, true, text_style.frame_color, text_style.back_color);
 		} else {
 			ags->box_fill(SCREEN_FRONT, w.sx, w.sy, w.ex, w.ey, text_style.back_color);
@@ -222,32 +222,54 @@ void NACT::clear_menu_lines()
 	pending_menu_line.reset();
 }
 
-void NACT::draw_menu_lines(int index)
+int NACT::draw_menu_lines(int index, int selected)
 {
 	Window &w = menu_w[index - 1];
 
-	int y = w.sy + MENU_TEXT_MARGIN;
+	bool toushin = game_id.is(GameId::TOUSHIN_HINT);
+	int y = w.sy + (toushin ? 0 : MENU_TEXT_MARGIN);
+	int selected_end = w.sx;
+	int row = 0;
 	for (const std::u16string& line : menu_lines) {
-		ags->draw_text(SCREEN_FRONT, w.sx + MENU_TEXT_MARGIN, y, line, menu_style.font_size, menu_style.font_color);
-		y += menu_style.font_size + menu_style.line_space;
+		int end = ags->draw_text(SCREEN_FRONT, w.sx + (toushin ? 0 : MENU_TEXT_MARGIN), y, line, menu_style.font_size, menu_style.font_color);
+		if (row++ == selected) selected_end = end;
+		y += toushin ? 20 : menu_style.font_size + menu_style.line_space;
 	}
+	return selected_end;
 }
 
 int NACT::menu_window_bottom(int index)
 {
 	Window &w = menu_w[index - 1];
+	if (game_id.is(GameId::TOUSHIN_HINT)) return w.ey;
 	if (menu_fix)
 		return w.ey;
 	return w.sy + static_cast<int>(menu_lines.size()) * (menu_style.font_size + menu_style.line_space) - 1;
 }
 
-void NACT::open_menu_window(int index)
+void NACT::open_menu_window(int index, int selected)
 {
 	Window &w = menu_w[index - 1];
 	int sx = w.sx;
 	int sy = w.sy;
 	int ex = w.ex;
 	int ey = menu_window_bottom(index);
+	if (game_id.is(GameId::TOUSHIN_HINT)) {
+		int left = std::max(0, sx - 8), top = std::max(0, sy - 8);
+		w.screen = ags->save_rect(left, top, ex - left + 1, ey - top + 1);
+		ags->box_fill(SCREEN_FRONT, left, top, ex, ey, menu_style.back_color);
+		ags->box_line(SCREEN_FRONT, left, top, ex, ey, menu_style.frame_color);
+		if (ex - left > 8 && ey - top > 8)
+			ags->box_line(SCREEN_FRONT, left + 4, top + 4, ex - 4, ey - 4, menu_style.frame_color);
+		draw_menu_lines(index);
+		int cursor_width = 8;
+		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
+			for (char16_t ch : menu_lines[selected]) cursor_width += ch < 0x100 ? 8 : 16;
+			int y = sy + selected * 20;
+			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex - 1, sx + cursor_width), y + 19, 29);
+		}
+		return;
+	}
 	int wsx = sx - (w.frame ? 8 : 0);
 	int wsy = sy - (w.frame ? 8 : 0);
 	int wex = ex + (w.frame ? 8 : 0);
@@ -260,8 +282,17 @@ void NACT::open_menu_window(int index)
 	}
 
 	ags->draw_window(wsx, wsy, wex, wey, w.frame, menu_style.frame_color, menu_style.back_color);
-	draw_menu_lines(index);
-	ags->box_line(SCREEN_FRONT, sx, sy, ex, sy + menu_style.font_size + 3, menu_style.frame_color);
+	if (game_id.is(GameId::RANCE2_HINT)) {
+		int end = draw_menu_lines(index, selected);
+		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
+			int y = sy + (menu_style.font_size + menu_style.line_space) * selected;
+			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex, end + MENU_TEXT_MARGIN - 1),
+			              y + menu_style.font_size + 3, ags->palette_color(255, 255, 0)); // bright yellow
+		}
+	} else {
+		draw_menu_lines(index);
+		ags->box_line(SCREEN_FRONT, sx, sy, ex, sy + menu_style.font_size + 3, menu_style.frame_color);
+	}
 	ags->invalidate_screen(wsx, wsy, wwidth, wheight);
 }
 
@@ -272,12 +303,27 @@ void NACT::redraw_menu_window(int index, int selected)
 	int sy = w.sy;
 	int ex = w.ex;
 	int ey = menu_window_bottom(index);
+	if (game_id.is(GameId::TOUSHIN_HINT)) {
+		// The original cursor spans one 16-pixel text row.
+		if (w.screen) ags->restore_rect(w.screen);
+		open_menu_window(index, selected);
+		return;
+	}
 	int width = ex - sx + 1;
 	int height = ey - sy + 1;
 
 	ags->box_fill(SCREEN_FRONT, sx, sy, ex, ey, menu_style.back_color);
-	draw_menu_lines(index);
-	ags->box_line(SCREEN_FRONT, sx, sy + (menu_style.font_size + 4) * selected, ex, sy + (menu_style.font_size + 4) * (selected + 1) - 1, menu_style.frame_color);
+	if (game_id.is(GameId::RANCE2_HINT)) {
+		int end = draw_menu_lines(index, selected);
+		if (selected >= 0 && selected < static_cast<int>(menu_lines.size())) {
+			int y = sy + (menu_style.font_size + menu_style.line_space) * selected;
+			ags->box_line(SCREEN_FRONT, sx, y, std::min(ex, end + MENU_TEXT_MARGIN - 1),
+			              y + menu_style.font_size + 3, ags->palette_color(255, 255, 0));
+		}
+	} else {
+		draw_menu_lines(index);
+		ags->box_line(SCREEN_FRONT, sx, sy + (menu_style.font_size + 4) * selected, ex, sy + (menu_style.font_size + 4) * (selected + 1) - 1, menu_style.frame_color);
+	}
 	ags->invalidate_screen(sx, sy, width, height);
 }
 

@@ -42,4 +42,4 @@ esac
     done
 } > payloads.S
 "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -shared "$src/core.c" "$src/module.c" payloads.S \
-    -o "alice_system.$ext" "${flags[@]}"
+    -o "alice_system_libretro.$ext" "${flags[@]}"

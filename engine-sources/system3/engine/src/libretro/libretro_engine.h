@@ -9,8 +9,11 @@ namespace system3_libretro_engine {
 // The game directory must already be validated by retro_load_game().
 bool initialize(
     const std::string& game_directory,
-    const std::string& save_directory
+    const std::string& save_directory,
+    const std::string& system_directory
 );
+
+const std::string& get_system_directory();
 
 // Advance the engine using the Libretro frame scheduler.
 // This function must return control to the frontend.

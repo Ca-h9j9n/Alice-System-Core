@@ -8,7 +8,7 @@
 
 class MakoYmfm : private MakoFM, private ymfm::ymfm_interface {
 public:
-	MakoYmfm(int rate, std::vector<uint8_t> data);
+	MakoYmfm(int rate, std::vector<uint8_t> data, bool legacy_timer = false);
 	void Process(int16_t* stream, int len);
 	void get_mark(int* mark, int* loop);
 
@@ -30,6 +30,9 @@ private:
 	emulated_time opna_pos = 0;
 	emulated_time output_pos = 0;
 	int last_sync = 0;
+	const bool legacy_output;
+	int64_t legacy_frames = 0;
+	double dc[2] = {};
 	int samples_left = 0;
 	std::queue<RegWrite> queue;
 };

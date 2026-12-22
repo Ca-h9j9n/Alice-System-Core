@@ -113,7 +113,30 @@ void AGS::blit_cg(ScreenId dest, CG& cg, const SDL_Rect* src, int dx, int dy)
 	if (!cg.surface())
 		return;
 	SDL_Rect dstrect = { dx, dy, src ? src->w : cg.width(), src ? src->h : cg.height() };
-	SDL_BlitSurface(cg.surface(), src, hBmpScreen[dest], &dstrect);
+	if (game_id.is(GameId::RANCE4_OPT)) {
+		// PC-98 VRAM copies indices directly, even when the saved surface
+		// has a different palette from the current display palette.
+		SDL_Surface* source = cg.surface();
+		SDL_Surface* target = hBmpScreen[dest];
+		SDL_Rect region = src ? *src : SDL_Rect{0, 0, source->w, source->h};
+		Uint32 key = 0;
+		bool transparent = sdl::SurfaceHasColorKey(source) && sdl::GetSurfaceColorKey(source, &key);
+		for (int y = 0; y < region.h; ++y) {
+			if (region.y + y < 0 || region.y + y >= source->h || dy + y < 0 || dy + y >= target->h)
+				continue;
+			const uint8* from = surface_line(source, region.y + y);
+			uint8* to = surface_line(target, dy + y);
+			for (int x = 0; x < region.w; ++x) {
+				if (region.x + x < 0 || region.x + x >= source->w || dx + x < 0 || dx + x >= target->w)
+					continue;
+				uint8 pixel = from[region.x + x];
+				if (!transparent || pixel != key)
+					to[dx + x] = pixel;
+			}
+		}
+	} else {
+		SDL_BlitSurface(cg.surface(), src, hBmpScreen[dest], &dstrect);
+	}
 	if (dest == SCREEN_FRONT) {
 		invalidate_screen(dstrect.x, dstrect.y, dstrect.w, dstrect.h);
 	}

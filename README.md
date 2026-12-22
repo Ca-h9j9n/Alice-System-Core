@@ -1,6 +1,6 @@
 # Alice System Core
 
-[配布・Downloads (v1.1)](https://github.com/Ca-h9j9n/Alice-System-Core/releases/tag/v1.1) · [対応ソース / Complete corresponding source](https://github.com/Ca-h9j9n/Alice-System-Core/releases/download/v1.1/alice-system-1.1-source.tar.gz) · エンジンのソース / Engine source: [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
+Engine source / エンジンのソース [System 1–3](engine-sources/system3/engine) · [System 3.5–3.9](engine-sources/system35/engine) · [System 4](engine-sources/system4/engine)
 
 [日本語](#日本語) · [English](#english)
 
@@ -10,7 +10,9 @@ Alice System Coreは、アリスソフト様のSystem 1〜3、System 3.5〜3.9�
 
 ### 導入
 
-1. お使いのOS向けの `alice_system.so` または `alice_system.dll` と `alice_system.info` を、RetroArchのコアとコア情報の各ディレクトリに配置します。Androidでは `RetroArch/downloads/` に `alice_system.so` を置き、RetroArchの **コアをインストールまたは復元** からそのファイルを選びます。ダウンロード先を変更している場合は、設定したディレクトリに置いてください。
+旧ファイル名のコアとinfoを導入済みの場合は、旧ファイルを削除してから新しいファイルを配置してください。コア表示名は Alice_System のままです。
+
+1. お使いのOS向けの `alice_system_libretro.so` または `alice_system_libretro.dll` と `alice_system_libretro.info` を、RetroArchのコアとコア情報の各ディレクトリに配置します。Androidでは `RetroArch/downloads/` に `alice_system_libretro.so` を置き、RetroArchの **コアをインストールまたは復元** からそのファイルを選びます。ダウンロード先を変更している場合は、設定したディレクトリに置いてください。
 2. ZIPの `system/alice` フォルダを、RetroArchで設定したシステム／BIOSディレクトリにコピーします。フォントの配置先は `alice/fonts/` です（例 `RetroArch/system/alice/fonts`）。共通フォルダに必要なフォントがなければ、従来の `system3/fonts`、`xsystem35/fonts`、`xsystem4/fonts` から個別に探します。RGB30のplumos-RK3566ではBookworm互換のLinux ARM64コアを選びます。 同梱フォントのライセンスとIPA明朝の原版への切替手順は [フォントの案内](LICENSES/system35/FONTS.md) を参照してください。
 3. オリジナルのゲームフォルダを、フォルダごとRetroArchの `roms/` に配置します（例 `RetroArch/roms/alice/Rance6/`）。既存のセーブデータの互換性は保証されません。
 
@@ -57,13 +59,32 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 - System 4では左スティックでカーソルを動かせます。十字キーも対応ゲームでカーソル移動に使え、ランスVIでは方向入力に使います。
 - System 3単体版は、Debian 13 x86_64、plumos-RK3566搭載RGB30、iPlay60 mini Turbo（Android 14）、Windows x86_64で『Rance 4.1』や『乙女戦記』を実機確認しました。確認内容と互換性はタイトルや環境によって異なります。統合コア独自の確認結果はリリース情報に記載します。
 
+### System3KAI ヒントディスク（v1.2）
+
+System 3を独自拡張し、従来Unsupportedだったヒントディスクの一部に対応しました。以下はSystem 3側の `.sy3` で起動します。
+
+- RANCE 2 HINT DISC
+- [闘神都市] ヒントDISK
+- ランス3 ヒントディスク
+- ランス4 option disk
+
+展開したディスクのDATを元の名前で配置し、必要な本編のディスクも同じフォルダに置いてください。RANCE 2は本編のCGが必要です。闘神都市のFM音色には元のディスクの `MAKO.COM` が必要です。
+同タイトル本編のSystem 3.5用音楽データ（例 `闘神MA.ALD`、`ﾗﾝｽ4WB.ald`）を同じフォルダに置くと、対応する曲をFM音源に代えて再生できます。ランス4は `*WA.ALD` と `*WB.ALD` の組が必要です。MIDIはFluidSynthとGM SoundFontが利用可能ならそれを使い、利用できない場合は簡易音源で再生します。音色は原曲と異なる場合があります。音楽データがない場合はFMに戻ります。
+ランス4 option diskの `Y 6`、`Y 16`、`Y 20,0` はSystem3KAIの修正を取り込みました。 `Y 20` の非ゼロ指定は未検証のため警告を残しています。全イベントは未検証です。セーブ前後や進行上の問題は再現手順とともにお知らせください。
+
+### SFランスのPC-98乱数
+
+ランス4 option diskのSFランスでは、RetroArchのシステム／BIOSディレクトリに `np2kai/bios.rom` がある場合、そのPC-98 BIOSワードと仮想PITカウンタを使ってADV.COMの乱数式を近似します（例 `RetroArch/system/np2kai/bios.rom`）。BIOSは同梱しません。96 KiB（E8000hから）または64 KiB（F0000hから）のファイルに対応します。
+
+環境変数 `SYSTEM3KAI_PC98_BIOS` に絶対パスを指定すると自動探索より優先します。空の値、未配置、読み込み失敗時は従来の乱数生成器を使います。PITは標準2457600 Hzです。必要なら `SYSTEM3KAI_PC98_PIT_HZ=1996800` を指定できます。DOSのロード位置や起動前のタイマー値、実機の命令タイミングは近似です。
+
 ### 対応ゲーム
 
 以下は、各エンジンの公式GitHub互換表から、対応と確認できるタイトル・版を抜粋した一覧です。`Unsupported`、`Unknown`、動作しないと注記された行は掲載していません。記載は上流エンジンの互換性情報に基づきます。Alice_Systemで確認済みの範囲はコアのリリース情報をご覧ください。翻訳版、収録版、パッチやフォントの条件は各表と公式資料をご確認ください。
 
 <a id="games-sy3"></a>
 
-#### `.sy3` — System 1–3（46件）
+#### `.sy3` — System 1–3
 
 [公式互換表 / Upstream compatibility table](https://github.com/kichikuou/system3-sdl2/blob/master/game_compatibility.md)
 
@@ -105,7 +126,10 @@ Linuxでは、ゲームフォルダ内で `touch '乙女戦記.sy3'` のよう�
 | Prostudent G (CD) | `prog_cd` |
 | Prostudent G (FD) | `prog_fd` |
 | Prostudent G おまけ | `prog_omake` |
-| Rance 2 ヒントディスク | `rance2_hint` |
+| RANCE 2 HINT DISC | `rance2_hint` |
+| [闘神都市] ヒントDISK | `toushin_hint` |
+| ランス3 ヒントディスク | `rance3_hint` |
+| ランス4 option disk | `rance4_opt` |
 | ランス 4.1 〜お薬工場を救え！〜 | `rance41` |
 | ランス 4.2 〜エンジェル組〜 | `rance42` |
 | Super D.P.S - うれしたのし海賊稼業 | `sdps_kaizoku` |
@@ -275,7 +299,9 @@ Alice System Core is a unified RetroArch core for compatible AliceSoft games bui
 
 ### Installation
 
-1. Copy your platform’s `alice_system.so` or `alice_system.dll` and `alice_system.info` to RetroArch’s core and core info directories. On Android, place `alice_system.so` in `RetroArch/downloads/`, then select it using **Install or Restore a Core** in RetroArch. If you changed the Downloads directory, use the configured location.
+If upgrading from the previous filenames, remove the old core and info files before installing the new ones. The displayed core name remains Alice_System.
+
+1. Copy your platform’s `alice_system_libretro.so` or `alice_system_libretro.dll` and `alice_system_libretro.info` to RetroArch’s core and core info directories. On Android, place `alice_system_libretro.so` in `RetroArch/downloads/`, then select it using **Install or Restore a Core** in RetroArch. If you changed the Downloads directory, use the configured location.
 2. Copy the ZIP’s `system/alice` folder into RetroArch’s configured System/BIOS directory (for example, `RetroArch/system/alice/fonts` is the resulting font directory). The core looks for each font under `alice/fonts/` first and falls back to the corresponding legacy directory (`system3/fonts`, `xsystem35/fonts`, or `xsystem4/fonts`) if the font is missing. For RGB30 with plumos-RK3566, use the Bookworm-compatible Linux ARM64 build. See the [font notices](LICENSES/system35/FONTS.md) for font licensing and instructions for switching to the original IPA Mincho.
 3. Copy the original game folder into RetroArch’s `roms/` directory (for example, `RetroArch/roms/alice/Rance6/`). Compatibility with existing save data is not guaranteed.
 
@@ -321,6 +347,18 @@ Use each game’s own save and load functions. System 3 saves in the game folder
 - **D-pad Mouse in System 3.5/3.9** also works on devices without an analog stick. Press **SELECT** to move the cursor with the D-pad, left-click with **A**, and right-click with **B**. Press **SELECT** again to return to normal controls.
 - In System 4, the left stick moves the cursor. The D-pad can also move it in compatible games and serves as directional input in Rance VI.
 - The standalone System 3 core was tested with Rance 4.1 and Otome Senki across Debian 13 x86_64, RGB30 with plumos-RK3566, iPlay60 mini Turbo (Android 14), and Windows x86_64. Coverage and compatibility vary by title and platform. See the release notes for testing specific to the unified core.
+
+### System3KAI hint disks (v1.2)
+
+System 3 has been extended to support some previously unsupported hint disks. Use `.sy3` for RANCE 2 HINT DISC, [闘神都市] ヒントDISK, ランス3 ヒントディスク, and ランス4 option disk. Keep the original filenames and required base-game volumes together. RANCE 2 requires the base-game CG volumes. Toushin requires the original `MAKO.COM` for its FM instruments.
+
+Place the matching System 3.5 music archives in the same folder (for example `闘神MA.ALD` or `ﾗﾝｽ4WB.ald`) to replace FM for supported tracks. Rance 4 requires both `*WA.ALD` and `*WB.ALD`. MIDI uses FluidSynth and a GM SoundFont when available, otherwise a simple built-in synthesizer. Its timbre may differ. Missing music falls back to FM. The System3KAI fixes for Rance 4 Option Disk Y 6, Y 16 and Y 20,0 are included. Nonzero Y 20 values remain unverified and emit a warning. Full event coverage remains unverified.
+
+### SF Rance PC-98 random numbers
+
+For Rance 4 Option Disk's SF Rance, the core uses the PC-98 BIOS words and a virtual PIT counter to approximate ADV.COM's random formula when `np2kai/bios.rom` exists under RetroArch's system/BIOS directory (for example `RetroArch/system/np2kai/bios.rom`). BIOS files are not included. 96 KiB (from E8000h) and 64 KiB (from F0000h) files are supported.
+
+Set `SYSTEM3KAI_PC98_BIOS` to an absolute path to override the automatic location. An empty value, missing file or read failure uses the original random generator. The default PIT rate is 2457600 Hz. Set `SYSTEM3KAI_PC98_PIT_HZ=1996800` if needed. DOS load addresses, pre-start timer values and instruction timing are approximated.
 
 ### Compatible games
 

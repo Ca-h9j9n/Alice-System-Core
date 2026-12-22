@@ -36,8 +36,6 @@ port("src/generic/mako.cpp", [
     ("const fs::path game_dir(FILEIO::get_gamedir());",
      "const auto game_dir = fs::u8path(FILEIO::get_gamedir());"),
     (".string()", ".u8string()"),
-    ('#ifdef _WIN32\n\tif (!is_cd_available()) {',
-     '#if defined(_WIN32) && !defined(SYSTEM3_LIBRETRO)\n\tif (!is_cd_available()) {'),
     ('fopen(playlist_path.c_str(), "r")',
      '_wfopen(std::filesystem::u8path(playlist_path).c_str(), L"r")'),
 ])

@@ -228,6 +228,9 @@ GameId::GameId(const Config& config)
 	} else {
 		uint32_t crc32_a = calc_crc32("ADISK.DAT");
 		uint32_t crc32_b = calc_crc32("BDISK.DAT");
+		// An unmodified Rance II hint disk starts on volume G.
+		if (!crc32_a && calc_crc32("GDISK.DAT") == CRC32_RANCE2_HINT)
+			crc32_a = CRC32_RANCE2_HINT;
 		entry = lookup(crc32_a, crc32_b);
 		if (crc32_a && !entry) {
 			WARNING("Cannot determine game id. crc32_a: %08x, crc32_b: %08x", crc32_a, crc32_b);

@@ -198,7 +198,7 @@ protected:
 	bool show_push = true;
 	const uint8_t* push_bitmap = nullptr;
 
-	void clear_text_window(int index, bool erase);
+	virtual void clear_text_window(int index, bool erase);
 	bool return_text_line(int index);
 	void draw_push(int index);
 	void open_text_window(int index, bool erase);
@@ -235,7 +235,7 @@ protected:
 	bool text_wait_enb = false;
 
 	void init_text();
-	void draw_text(std::string_view string, bool wait = false);
+	virtual void draw_text(std::string_view string, bool wait = false);
 	void message(uint8_t first_byte);
 	void text_wait();
 
@@ -266,9 +266,9 @@ protected:
 
 	void clear_menu_lines();
 	void add_menu_line(std::string_view string);
-	void draw_menu_lines(int index);
+	int draw_menu_lines(int index, int selected = -1);
 	int menu_window_bottom(int index);
-	void open_menu_window(int index);
+	void open_menu_window(int index, int selected = 0);
 	void redraw_menu_window(int index, int selected);
 	void close_menu_window(int index);
 	void get_menu_window_rect(int index, int* sx, int* sy, int* ex, int* ey);

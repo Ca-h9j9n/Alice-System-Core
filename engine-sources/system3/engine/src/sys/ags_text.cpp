@@ -25,6 +25,8 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
 	TTF_Font* font = NULL;
 	switch (font_size) {
 	case 16: font = hFont16; break;
+	case 20: font = hFont20; break;
+	case 22: font = hFont22; break;
 	case 24: font = hFont24; break;
 	case 32: font = hFont32; break;
 	case 48: font = hFont48; break;

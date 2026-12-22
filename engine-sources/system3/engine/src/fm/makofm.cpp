@@ -43,10 +43,10 @@ const uint8_t PresetFMTone[TONE_DATA_SIZE] = {
 
 } // namespace
 
-MakoFM::MakoFM(std::vector<uint8_t> data) :
+MakoFM::MakoFM(std::vector<uint8_t> data, bool legacy_timer) :
 	data(std::move(data)),
 	tone_offset(GetWord(0)),
-	ver(GetWord(2)) {
+	ver(GetWord(2)), legacy_timer(legacy_timer) {
 	memset(work, 0, sizeof(work));
 	for (int ch = 0; ch < MAKO_MAXCH; ch++) {
 		work[ch].Q = 7;
@@ -77,7 +77,11 @@ void MakoFM::MainLoop() {
 			ExecVLFO(ch);
 		}
 	}
-	time_ms += 545455.0 / (480.0 * tempo);
+	// Early MAKO counts four YM2203 Timer A overflows per tick.
+	if (legacy_timer)
+		time_ms += (20833 / tempo) * 4.0 * 72.0 * 1000.0 / 3993600.0;
+	else
+		time_ms += 545455.0 / (480.0 * tempo);
 }
 
 void MakoFM::InitOPNA() {

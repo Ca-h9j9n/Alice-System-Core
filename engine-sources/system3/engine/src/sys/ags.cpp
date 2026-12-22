@@ -11,6 +11,7 @@
 #include "libretro_video.h"
 #endif
 #include <ctype.h>
+#include <algorithm>
 #include <string.h>
 #include "game_id.h"
 #include "config.h"
@@ -96,6 +97,10 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 	}
 	hFont16 = ttf::OpenFontIO(rw_font, 16);
 	sdl::SeekIO(rw_font, 0, SEEK_SET);
+	hFont20 = ttf::OpenFontIO(rw_font, 20);
+	sdl::SeekIO(rw_font, 0, SEEK_SET);
+	hFont22 = ttf::OpenFontIO(rw_font, 22);
+	sdl::SeekIO(rw_font, 0, SEEK_SET);
 	hFont24 = ttf::OpenFontIO(rw_font, 24);
 	sdl::SeekIO(rw_font, 0, SEEK_SET);
 	hFont32 = ttf::OpenFontIO(rw_font, 32);
@@ -103,7 +108,7 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 	hFont48 = ttf::OpenFontIO(rw_font, 48);
 	sdl::SeekIO(rw_font, 0, SEEK_SET);
 	hFont64 = ttf::OpenFontIO(rw_font, 64);
-	if (!hFont16 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
+	if (!hFont16 || !hFont20 || !hFont22 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
 		sys_error("Cannot open font: %s", SDL_GetError());
 	}
 	if (config.no_antialias)
@@ -134,7 +139,7 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 
 	// SYSTEM3 初期化
 
-	acg.open("ACG.DAT");
+	acg.open(game_id.is(GameId::RANCE2_HINT) ? "GCG.DAT" : "ACG.DAT");
 
 	// パレット
 	program_palette = sdl::CreatePalette(256);
@@ -228,6 +233,8 @@ AGS::~AGS()
 	// フォント開放
 	if (rw_font) {
 		TTF_CloseFont(hFont16);
+		TTF_CloseFont(hFont20);
+		TTF_CloseFont(hFont22);
 		TTF_CloseFont(hFont24);
 		TTF_CloseFont(hFont32);
 		TTF_CloseFont(hFont48);
@@ -295,7 +302,22 @@ void AGS::update_screen()
 	if (!SDL_RectEmpty(&dirty_rect)) {
 		SDL_Surface *sf;
 		SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf);
-		SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
+		if (game_id.is(GameId::RANCE4_OPT) && fade_level) {
+			// AGS_16.COM changes each four-bit RGB component by one per
+			// stage. Preserve the logical palette for future CG blits.
+			SDL_Color original[256], faded[256];
+			memcpy(original, screen_palette->colors, sizeof(original));
+			int offset = fade_color ? fade_level : -fade_level;
+			for (int i = 0; i < 256; ++i) {
+				auto adjust = [&](int value) { return static_cast<uint8_t>(std::clamp(value + offset, 0, 255)); };
+				faded[i] = {adjust(original[i].r), adjust(original[i].g), adjust(original[i].b), original[i].a};
+			}
+			SDL_SetPaletteColors(screen_palette, faded, 0, 256);
+			SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
+			SDL_SetPaletteColors(screen_palette, original, 0, 256);
+		} else {
+			SDL_BlitSurface(hBmpScreen[SCREEN_FRONT], &dirty_rect, sf, NULL);
+		}
 		SDL_UnlockTexture(sdlTexture);
 		dirty_rect = {};
 	}
@@ -312,7 +334,7 @@ void AGS::update_screen()
 	}
 	sdl::RenderTexture(g_renderer, sdlTexture, &src, &dest);
 
-	if (fade_level) {
+	if (fade_level && !game_id.is(GameId::RANCE4_OPT)) {
 		SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND);
 		SDL_SetRenderDrawColor(g_renderer, fade_color, fade_color, fade_color, fade_level);
 		SDL_RenderFillRect(g_renderer, NULL);

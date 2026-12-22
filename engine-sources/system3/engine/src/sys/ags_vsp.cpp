@@ -35,13 +35,15 @@ CG AGS::load_vsp(const std::vector<uint8_t>& data, bool set_palette, int transpa
 	int ey = data[6] | (data[7] << 8);
 	int width = ex - sx;
 	int height = ey - sy;
-	uint8 base = (data[9] & 0x0f) << 4;
+	// AGS_16.COM writes the sixteen VSP colors to hardware entries
+	// 0..15. The header bank is not a separate hardware palette here.
+	uint8 base = game_id.is(GameId::RANCE4_OPT) ? 0 : (data[9] & 0x0f) << 4;
 
 	// Zコマンドの処理
 	if (game_id.is(GameId::AMBIVALENZ_FD) || game_id.is(GameId::AMBIVALENZ_CD)) {
 		// Z 0,numを無視する
 	} else {
-		if(palette_bank != -1) {
+		if(palette_bank != -1 && !game_id.is(GameId::RANCE4_OPT)) {
 			base = (palette_bank & 0x0f) << 4;
 		}
 	}

@@ -50,6 +50,15 @@ private:
 
 class OggDecoder final : public MusicDecoder {
 public:
+	explicit OggDecoder(std::vector<uint8_t> bytes) : memory(std::move(bytes)) {
+		int error = 0;
+		vorbis = stb_vorbis_open_memory(memory.data(), static_cast<int>(memory.size()), &error, nullptr);
+		if (!vorbis) return;
+		stb_vorbis_info info = stb_vorbis_get_info(vorbis);
+		spec_.freq = static_cast<int>(info.sample_rate);
+		spec_.format = sdl::AudioS16;
+		spec_.channels = static_cast<Uint8>(info.channels);
+	}
 	explicit OggDecoder(const std::string& path)
 	{
 		int error = 0;
@@ -83,6 +92,7 @@ public:
 	void seek_start() override { stb_vorbis_seek_start(vorbis); }
 
 private:
+	std::vector<uint8_t> memory;
 	stb_vorbis* vorbis = nullptr;
 	SDL_AudioSpec spec_{};
 	std::array<int16_t, 1024 * 2> pcm;
@@ -153,5 +163,12 @@ std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path)
 		decoder = std::make_unique<Mp3Decoder>(path);
 	if (!decoder->is_open())
 		return nullptr;
+	return decoder;
+}
+
+std::unique_ptr<MusicDecoder> create_ogg_decoder(std::vector<uint8_t> data)
+{
+	auto decoder = std::make_unique<OggDecoder>(std::move(data));
+	if (!decoder->is_open()) return nullptr;
 	return decoder;
 }

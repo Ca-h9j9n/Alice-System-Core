@@ -67,10 +67,15 @@ public:
 
 	// palette
 	void set_palette(int index, uint8_t r, uint8_t g, uint8_t b);
+	uint8_t palette_color(int r, int g, int b) { return nearest_color(r, g, b); }
 	std::vector<uint32_t> get_screen_palette() const;
 	bool is_faded() const { return fade_level != 0; }
 	void set_fade_color(bool white) { fade_color = white ? 255 : 0; }
-	void set_fade_level(int level) { fade_level = level; }
+	void set_fade_level(int level) {
+		fade_level = level;
+		if (game_id.is(GameId::RANCE4_OPT))
+			invalidate_screen(0, 0, screen_width, screen_height);
+	}
 
 	// draw
 	uint8 get_pixel(ScreenId dest, int x, int y) const { return vram[dest][y][x]; }
@@ -138,6 +143,8 @@ private:
 	// font
 	sdl::IOStream* rw_font;
 	TTF_Font* hFont16;
+	TTF_Font* hFont20;
+	TTF_Font* hFont22;
 	TTF_Font* hFont24;
 	TTF_Font* hFont32;
 	TTF_Font* hFont48;

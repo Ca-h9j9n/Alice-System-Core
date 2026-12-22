@@ -224,7 +224,7 @@ void retro_init(void)
 
 void retro_get_system_info(struct retro_system_info *info)
 {
-    *info = (struct retro_system_info){"Alice_System", "1.1", "sy3|SY3|s35|S35|sy4|SY4", true, false};
+    *info = (struct retro_system_info){"Alice_System", "1.2", "sy3|SY3|s35|S35|sy4|SY4", true, false};
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)

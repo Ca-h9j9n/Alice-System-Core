@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include "sdl_compat.h"
 
 struct DecodedChunk {
@@ -20,5 +21,6 @@ public:
 };
 
 std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path);
+std::unique_ptr<MusicDecoder> create_ogg_decoder(std::vector<uint8_t> data);
 
 #endif // MUSIC_DECODER_H_

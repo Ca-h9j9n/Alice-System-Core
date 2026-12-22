@@ -312,6 +312,8 @@ void NACT::cmd_calc()
 	} else {
 		index = ((index & 0x3f) << 8) | sco.getd();
 	}
+	if (index >= MAX_VAR)
+		sys_error("Invalid variable %d at %d:%04x", index, sco.page(), sco.cmd_addr());
 	var[index] = cali();
 
 	TRACE("!var[%d]:%d!", index, var[index]);
@@ -391,6 +393,7 @@ void NACT::cmd_open_menu()
 
 	if (selection != -1) {
 		sco.jump_to(menu_items[selection].addr);
+		TRACE("Menu selected %d -> %x", selection, menu_items[selection].addr);
 	}
 	menu_items.clear();
 }
@@ -649,7 +652,7 @@ int NACT::menu_select()
 	get_menu_window_rect(menu_window, &sx, &sy, &ex, nullptr);
 	int mx = ex - 16;
 	int my = sy + 10;
-	int height = menu_style.font_size + 4;
+	int height = game_id.is(GameId::TOUSHIN_HINT) ? 20 : menu_style.font_size + 4;
 	int current_index = 0;
 
 	set_cursor(mx, my);
@@ -714,6 +717,27 @@ int NACT::menu_select()
 			}
 			sys_sleep(16);
 		}
+		// A keyboard confirmation selects the highlighted item even when
+		// the mouse pointer is outside the menu.
+		bool keyboard_confirm = val == 16 && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_RETURN];
+		// Resolve a Rance 2 hint menu click against the actual row.
+		bool rance2_click = game_id.is(GameId::RANCE2_HINT) && val == 16 &&
+			!keyboard_confirm &&
+#ifdef SYSTEM3_LIBRETRO
+			!pad_confirm && (system3_libretro_get_mouse_buttons() & 0x10);
+#else
+			(SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK);
+#endif
+		int clicked_index = -1;
+		if (rance2_click) {
+			int click_x, click_y;
+			get_cursor(&click_x, &click_y);
+			if (click_x >= sx && click_x <= ex && click_y >= sy) {
+				int row = (click_y - sy) / height;
+				if (row < num_items)
+					clicked_index = row;
+			}
+		}
 		if(val) {
 			wait_key_release();
 #ifdef SYSTEM3_LIBRETRO
@@ -750,13 +774,23 @@ int NACT::menu_select()
 			set_cursor(ex - 16, sy + current_index * height + height / 2);
 			get_cursor(&mx, &my);
 #endif
+		} else if (rance2_click) {
+			if (clicked_index >= 0) {
+				current_index = clicked_index;
+				break;
+			}
+			selectable = false;
+		} else if(val == 16 && (selectable || keyboard_confirm
 #ifdef SYSTEM3_LIBRETRO
-		} else if(val == 16 && (pad_confirm || selectable)) {
-#else
-		} else if(val == 16 && selectable) {
+			|| pad_confirm
 #endif
+			)) {
 			break;
 		} else if(val == 32) {
+			// Rance 2 Hint's menu has no safe cancel branch. Falling through
+			// can start the development story instead of returning to the menu.
+			if (game_id.is(GameId::RANCE2_HINT))
+				continue;
 			current_index = -1;
 			break;
 		}

@@ -194,7 +194,8 @@ bool retro_load_game(const struct retro_game_info* info)
     // Game execution will be connected to retro_run() separately.
     return system3_libretro_engine::initialize(
         game_dir.string(),
-        save_dir
+        save_dir,
+        system_dir
     );
 }
 

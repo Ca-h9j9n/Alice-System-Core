@@ -352,49 +352,49 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux"
       "${CMAKE_CURRENT_SOURCE_DIR}/../libretro-common-reference")
 
   add_library(system3_libretro SHARED
-    src/libretro/libretro.cpp
-    src/libretro/libretro_engine.cpp
-    src/libretro/libretro_error.cpp
-    src/libretro/libretro_input.cpp
-    src/libretro/libretro_time.cpp
-    src/libretro/libretro_video.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro_engine.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro_error.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro_input.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro_time.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro/libretro_video.cpp"
 
     ${SYSTEM3_LIBRETRO_REFERENCE}/libco/amd64.c
 
-    src/config.cpp
-    src/fileio.cpp
-    src/resource.cpp
-    src/encoding.cpp
-    src/texthook.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/config.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/fileio.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/resource.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/encoding.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/texthook.cpp"
 
-    src/fm/makofm.cpp
-    src/fm/mako_ymfm.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/fm/makofm.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/fm/mako_ymfm.cpp"
 
-    src/generic/nact_generic.cpp
-    src/generic/mako.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/generic/nact_generic.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/generic/mako.cpp"
 
-    src/sys/ags.cpp
-    src/sys/ags_cursor.cpp
-    src/sys/ags_draw.cpp
-    src/sys/ags_gl3.cpp
-    src/sys/ags_gm3.cpp
-    src/sys/ags_pms.cpp
-    src/sys/ags_text.cpp
-    src/sys/ags_vsp.cpp
-    src/sys/ags_vsp2l.cpp
-    src/sys/dri.cpp
-    src/sys/game_id.cpp
-    src/sys/msgskip.cpp
-    src/sys/nact.cpp
-    src/sys/nact_gakuenking.cpp
-    src/sys/nact_input.cpp
-    src/sys/nact_sys1.cpp
-    src/sys/nact_sys2.cpp
-    src/sys/nact_sys3.cpp
-    src/sys/nact_text.cpp
-    src/sys/nact_window.cpp
-    src/sys/scenario.cpp
-    src/sys/music_decoder.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_cursor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_draw.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_gl3.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_gm3.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_pms.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_text.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_vsp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/ags_vsp2l.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/dri.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/game_id.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/msgskip.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_gakuenking.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_input.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_sys1.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_sys2.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_sys3.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_text.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/nact_window.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/scenario.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys/music_decoder.cpp"
   )
 
   target_compile_definitions(system3_libretro PRIVATE
@@ -403,9 +403,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux"
   )
 
   target_include_directories(system3_libretro PRIVATE
-    src
-    src/sys
-    src/libretro
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/sys"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/libretro"
     deps/dr_libs
     deps/stb
     ${SYSTEM3_LIBRETRO_REFERENCE}/include
